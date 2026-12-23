@@ -1,0 +1,27 @@
+# Dependencies and build output
+node_modules/
+dist/
+.artifacts/
+build/
+*.log
+
+# Local runtime data and secrets
+data/
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.cer
+
+# Internal verification evidence (may contain local paths or test accounts)
+docs/verification-*/
+docs/*.png
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
