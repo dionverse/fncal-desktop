@@ -4,7 +4,7 @@ FnCal Desktop 以 MIT 许可证发布，源代码与 Windows 安装包中包含�
 
 | 组件 | 用途 | 许可证 | 版权与许可文件 |
 | --- | --- | --- | --- |
-| [FnCal](https://github.com/Dion-Lee/FnCal) | CalDAV 数据模型、重复规则约定与农历核心 | MIT | Copyright (c) 2026 PaulCAI1593；见 [src/renderer/vendor/FnCal-LICENSE.txt](src/renderer/vendor/FnCal-LICENSE.txt) |
+| [FnCal](https://github.com/PaulCAI1593/FnCal) | FnCal 服务端（原作者 PaulCAI1593）；CalDAV 数据模型、重复规则约定与农历核心 | MIT | Copyright (c) 2026 PaulCAI1593；见 [src/renderer/vendor/FnCal-LICENSE.txt](src/renderer/vendor/FnCal-LICENSE.txt) |
 | [ical.js (Puter fork)](https://github.com/HeyPuter/everything) | iCalendar / vCard 解析与重复展开 | MIT | Copyright (c) 2026 Puter Technologies Inc.；见 [src/main/vendor/ical/LICENSE](src/main/vendor/ical/LICENSE) 与 [src/main/vendor/ical/VERSION](src/main/vendor/ical/VERSION) |
 | [Electron](https://www.electronjs.org/) | Windows 桌面运行时 | MIT | 发行包内附 `LICENSE` |
 | Chromium 及随附组件 | Electron 内置渲染引擎 | BSD 风格及各自许可证 | 发行包内附 `LICENSES.chromium.html` |

@@ -8,7 +8,7 @@ Windows 桌面月历与任务小组件，当前版本 **0.7.3**。
 
 ## 项目简介
 
-FnCal Desktop 是一个轻量、常驻 Windows 桌面的月历与每日任务清单小组件，用来连接已有的 [FnCal](https://github.com/Dion-Lee/FnCal) 服务。它只读取和写入 FnCal 已有的 CalDAV 日历与任务数据，不包含也不修改服务端，适合把自建在 Windows 或飞牛 NAS 上的 FnCal 日程直接放到桌面。
+FnCal Desktop 是一个轻量、常驻 Windows 桌面的月历与每日任务清单小组件，用来连接已有的 [FnCal](https://github.com/PaulCAI1593/FnCal) 服务（服务端原作者：PaulCAI1593）。它只读取和写入 FnCal 已有的 CalDAV 日历与任务数据，不包含也不修改服务端，适合把自建在 Windows 或飞牛 NAS 上的 FnCal 日程直接放到桌面。本项目是独立的第三方 Windows 客户端，并非 FnCal 服务端官方仓库。
 
 - **技术栈**：Electron 39 + 原生 HTML / CSS / JavaScript；C# 原生启动器与系统托盘助手。
 - **同步方式**：通过 CalDAV 与 FnCal 双向同步；任务写入采用本地优先队列，离线或重启后可继续同步。
@@ -311,6 +311,11 @@ npm run pack:all
 ### 许可证
 
 本项目以 [MIT License](LICENSE) 发布。第三方组件（FnCal 农历核心、ical.js、Electron、Chromium 等）的版权与许可说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；仓库中同时保留了 vendor 目录内的原始许可文件。
+
+### 致谢
+
+- 感谢 [PaulCAI1593/FnCal](https://github.com/PaulCAI1593/FnCal) 原作者 PaulCAI1593 开源 FnCal 服务端，以及提供 CalDAV 数据模型、重复规则约定与农历核心。
+- 感谢 [ical.js (Puter fork)](https://github.com/HeyPuter/everything)、[Electron](https://www.electronjs.org/) 与 Chromium 等开源项目。
 
 ### 贡献
 
