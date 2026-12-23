@@ -1,0 +1,28 @@
+{
+  "name": "fncal-desktop-widget",
+  "version": "0.7.3",
+  "private": true,
+  "description": "FnCal Desktop — 一个轻量、常驻桌面并可管理日程与任务的 FnCal CalDAV 月历小组件",
+  "main": "src/main/main.cjs",
+  "author": "FnCal Desktop",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dion-Lee/fncal-desktop.git"
+  },
+  "homepage": "https://github.com/Dion-Lee/fncal-desktop#readme",
+  "bugs": {
+    "url": "https://github.com/Dion-Lee/fncal-desktop/issues"
+  },
+  "scripts": {
+    "start": "node scripts/start-dev.cjs",
+    "test": "node --test test/caldav.test.cjs test/ics.test.cjs test/mutations.test.cjs test/task-outbox.test.cjs test/features.test.cjs test/native-tray.test.cjs test/ui-polish.test.cjs",
+    "pack": "node scripts/build-portable.cjs",
+    "pack:installer": "node scripts/build-installer.cjs",
+    "pack:all": "node scripts/build-portable.cjs && node scripts/build-installer.cjs"
+  },
+  "devDependencies": {
+    "electron": "^39.2.0",
+    "@electron/packager": "^18.4.4"
+  }
+}
