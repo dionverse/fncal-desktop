@@ -8,11 +8,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Dion-Lee/fncal-desktop.git"
+    "url": "git+https://github.com/dionverse/fncal-desktop.git"
   },
-  "homepage": "https://github.com/Dion-Lee/fncal-desktop#readme",
+  "homepage": "https://github.com/dionverse/fncal-desktop#readme",
   "bugs": {
-    "url": "https://github.com/Dion-Lee/fncal-desktop/issues"
+    "url": "https://github.com/dionverse/fncal-desktop/issues"
   },
   "scripts": {
     "start": "node scripts/start-dev.cjs",

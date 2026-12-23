@@ -139,7 +139,7 @@ FnCal Desktop 是一个轻量、常驻 Windows 桌面的月历与每日任务清
 
 最新版本 **0.7.3** 的发布页：
 
-<https://github.com/Dion-Lee/fncal-desktop/releases/tag/v0.7.3>
+<https://github.com/dionverse/fncal-desktop/releases/tag/v0.7.3>
 
 | 文件 | 大小 | 说明 |
 | --- | --- | --- |
