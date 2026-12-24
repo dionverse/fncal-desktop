@@ -548,3 +548,173 @@ test('nextDueFromRaw advances timed weekly tasks on their own weekday and honour
   ]));
   assert.equal(utcUntil.nextMs, new Date(2026, 11, 31, 9, 0, 0).getTime());
 });
+
+test('read-only personal and shared calendars reject every write with a specific reason before network access', async (t) => {
+  const h = await makeHarness(t);
+  const f = taskFixture(h.base);
+  h.store.set('/cal/tasks/existing.ics', { raw: f.raw, etag: '"seed"' });
+  const ctx = h.makeContext([f.item], [f.resource]);
+  ctx.runtime.calendars = [
+    { id: 'events', url: `${h.base}cal/events/`, components: ['VEVENT'], privilegesKnown: true, privileges: ['read'] },
+    {
+      id: 'tasks', url: `${h.base}cal/tasks/`, components: ['VTODO'], shared: true, ownerName: '张三',
+      privilegesKnown: true, privileges: ['read'],
+    },
+    {
+      id: 'shared-rw', url: `${h.base}cal/shared-rw/`, components: ['VTODO'], shared: true, ownerName: '李四',
+      privilegesKnown: true, privileges: ['read', 'write-content'],
+    },
+  ];
+
+  await assert.rejects(
+    applyMutation(ctx, { action: 'update', kind: 'task', itemId: 'task-1', title: '只读修改', dueDate: '2026-12-24' }),
+    (err) => err.code === 'FORBIDDEN' && err.status === 403
+      && /只读共享日历（发起人：张三）/.test(err.message) && /不能修改事项/.test(err.message),
+  );
+  await assert.rejects(
+    applyMutation(ctx, { action: 'delete', kind: 'task', itemId: 'task-1' }),
+    (err) => err.code === 'FORBIDDEN' && /只读共享日历（发起人：张三）/.test(err.message) && /不能删除事项/.test(err.message),
+  );
+  await assert.rejects(
+    applyMutation(ctx, { action: 'complete', kind: 'task', itemId: 'task-1' }),
+    (err) => err.code === 'FORBIDDEN' && /只读共享日历（发起人：张三）/.test(err.message) && /不能修改事项/.test(err.message),
+  );
+  await assert.rejects(
+    applyMutation(ctx, { action: 'create', kind: 'task', calendarId: 'tasks', title: '只读新建', dueDate: '2026-12-24' }),
+    (err) => err.code === 'FORBIDDEN' && /只读共享日历（发起人：张三），只能查看，不能新建事项/.test(err.message),
+  );
+  await assert.rejects(
+    applyMutation(ctx, { action: 'create', kind: 'task', calendarId: 'shared-rw', title: '共享新建', dueDate: '2026-12-24' }),
+    (err) => err.code === 'FORBIDDEN' && /读写成员不能新建事项/.test(err.message),
+  );
+  await assert.rejects(
+    applyMutation(ctx, { action: 'create', kind: 'event', calendarId: 'events', title: '只读日程', allDay: true, startDate: '2026-12-24', endDate: '2026-12-24' }),
+    (err) => err.code === 'FORBIDDEN' && /只读日历，不能新建事项/.test(err.message),
+  );
+  assert.equal(h.requests.length, 0, 'permission checks run before HTTP requests');
+});
+
+test('shared read-write calendars allow editing existing items but block create, delete, recurrence changes and recurring completion', async (t) => {
+  const h = await makeHarness(t);
+  const f = taskFixture(h.base);
+  h.store.set('/cal/tasks/existing.ics', { raw: f.raw, etag: '"seed"' });
+  const ctx = h.makeContext([f.item], [f.resource]);
+  ctx.runtime.calendars = [{
+    id: 'tasks', url: `${h.base}cal/tasks/`, components: ['VTODO'], shared: true, ownerName: '张三',
+    privilegesKnown: true, privileges: ['read', 'write-content'],
+  }];
+
+  const updated = await applyMutation(ctx, {
+    action: 'update', kind: 'task', itemId: 'task-1', title: '共享改名', dueDate: '2026-12-24',
+  });
+  assert.equal(updated.message, '任务已修改');
+  assert.equal(h.requests.at(-1).headers['if-match'], '"seed"');
+  assert.equal(value(h.requests.at(-1).body, 'SUMMARY', 'task'), '共享改名');
+  assert.equal(value(h.requests.at(-1).body, 'RRULE', 'task'), '');
+  // Mirror the real syncNow refresh: the next write must use the new ETag.
+  const storedAfterUpdate = h.store.get('/cal/tasks/existing.ics');
+  ctx.runtime.resources = [{ ...f.resource, raw: storedAfterUpdate.raw, etag: storedAfterUpdate.etag }];
+
+  await assert.rejects(
+    applyMutation(ctx, { action: 'delete', kind: 'task', itemId: 'task-1' }),
+    (err) => err.code === 'FORBIDDEN' && /读写成员只能修改已有事项，不能删除事项/.test(err.message),
+  );
+  await assert.rejects(
+    applyMutation(ctx, { action: 'create', kind: 'task', calendarId: 'tasks', title: '共享新建', dueDate: '2026-12-24' }),
+    (err) => err.code === 'FORBIDDEN' && /读写成员不能新建事项/.test(err.message),
+  );
+
+  // A non-recurring task can still be completed in a shared read-write calendar.
+  const completed = await applyMutation(ctx, { action: 'complete', kind: 'task', itemId: 'task-1' });
+  assert.equal(completed.message, '任务已完成');
+  assert.equal(value(h.requests.at(-1).body, 'STATUS', 'task'), 'COMPLETED');
+  assert.equal(h.requests.at(-1).method, 'PUT');
+
+  // Recurring shared tasks: unchanged recurrence is allowed, changing the
+  // rule or completing the series is rejected with a specific message.
+  const r = recurringTaskFixture(h.base, { uid: 'repeat-shared' });
+  h.store.set('/cal/tasks/repeat-shared.ics', { raw: r.raw, etag: '"seed"' });
+  ctx.runtime.items = [r.item];
+  ctx.runtime.resources = [r.resource];
+  const anchorMs = Date.UTC(2026, 11, 21, 16, 0, 0);
+  const sameRule = await applyMutation(ctx, {
+    action: 'update', kind: 'task', itemId: 'repeat-shared', title: '只改标题', dueDate: '2026-12-22',
+    recurrence: { freq: 'daily', interval: 1 }, repeatAnchor: anchorMs,
+  });
+  assert.equal(sameRule.message, '任务已修改');
+  assert.equal(value(h.requests.at(-1).body, 'RRULE', 'task'), 'FREQ=DAILY');
+
+  const putCountBefore = h.requests.length;
+  await assert.rejects(
+    applyMutation(ctx, {
+      action: 'update', kind: 'task', itemId: 'repeat-shared', title: '改规则', dueDate: '2026-12-22',
+      recurrence: { freq: 'weekly', interval: 1, byWeekday: [2], wkst: 0 }, repeatAnchor: anchorMs,
+    }),
+    (err) => err.code === 'FORBIDDEN' && /读写成员不能修改重复规则/.test(err.message),
+  );
+  assert.equal(h.requests.length, putCountBefore);
+  await assert.rejects(
+    applyMutation(ctx, { action: 'complete', kind: 'task', itemId: 'repeat-shared' }),
+    (err) => err.code === 'FORBIDDEN' && /不能修改重复规则或完成重复任务/.test(err.message),
+  );
+  assert.equal(h.requests.length, putCountBefore);
+});
+
+test('create and update 403 responses surface FnCal version and server error details', async (t) => {
+  let responseBody = '<D:error xmlns:D="DAV:"><D:need-privileges/></D:error>';
+  const server = await listen((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(responseBody);
+    });
+  });
+  t.after(() => close(server));
+  const base = baseUrl(server);
+  const eventRaw = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//FnCal//CN',
+    'BEGIN:VEVENT', 'UID:event-1', 'DTSTAMP:20261201T010203Z',
+    'DTSTART:20261222T010000Z', 'DTEND:20261222T020000Z', 'SUMMARY:原有日程',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+  const item = {
+    id: 'event-1', kind: 'event', uid: 'event-1', calendarId: 'events', href: '/cal/events/event-1.ics',
+    title: '原有日程', allDay: false, recurringInstance: false,
+  };
+  const resource = {
+    calendarId: 'events', href: '/cal/events/event-1.ics', url: `${base}cal/events/event-1.ics`, raw: eventRaw, etag: '"ev-seed"',
+  };
+  const ctx = {
+    runtime: {
+      calendars: [{
+        id: 'events', url: `${base}cal/events/`, components: ['VEVENT'],
+        privilegesKnown: true, privileges: ['read', 'write', 'write-content', 'write-properties'],
+      }],
+      items: [item],
+      resources: [resource],
+      serverVersion: '1.0.24',
+    },
+    clientConfig: () => ({ serverUrl: base, username: 'alice', password: 'secret', allowInsecure: true }),
+    syncNow: async () => ({}),
+  };
+
+  await assert.rejects(
+    applyMutation(ctx, { action: 'create', kind: 'event', calendarId: 'events', title: '新日程', allDay: true, startDate: '2026-12-22', endDate: '2026-12-22' }),
+    (err) => err.code === 'FORBIDDEN'
+      && /1\.0\.24 版本过旧/.test(err.message)
+      && /@fncal-desktop/.test(err.message)
+      && /当前账号缺少该操作的 CalDAV 权限/.test(err.message),
+  );
+
+  responseBody = '该共享日历不允许修改重复规则';
+  await assert.rejects(
+    applyMutation(ctx, {
+      action: 'update', kind: 'event', itemId: 'event-1', title: '修改日程',
+      startDate: '2026-12-22', endDate: '2026-12-22', startTime: '10:00', endTime: '11:00',
+    }),
+    (err) => err.code === 'FORBIDDEN' && /HTTP 403/.test(err.message)
+      && /该共享日历不允许修改重复规则/.test(err.message)
+      && !/可能是只读日历/.test(err.message),
+  );
+});

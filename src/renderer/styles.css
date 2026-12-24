@@ -779,6 +779,9 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .test-cal-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
 .test-cal { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.7); font-size: 10.5px; color: #3c5a55; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .test-cal-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
+.test-version-note { margin-top: 6px; padding: 5px 7px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(255, 255, 255, 0.55); font-size: 11px; line-height: 1.5; }
+.test-version-note.is-error { border-color: #ffd3d3; background: #fff2f2; color: #a33d3d; }
+.test-version-note.is-recommend { border-color: #ffe1bb; background: #fff8ed; color: #95602a; }
 .modal-error {
   display: none;
   padding: 8px 10px;
@@ -1250,6 +1253,9 @@ html[data-theme="dark"] .sync-dot.is-pending { background: #ffc266; box-shadow: 
 .test-result.is-error, .modal-error { background: var(--err-bg); border-color: var(--err-border); color: var(--err-text); }
 .test-result.is-pending { background: var(--pending-bg); border-color: var(--pending-border); color: var(--pending-text); }
 .test-cal { background: rgb(var(--field-rgb) / 0.82); color: var(--text-soft); }
+.test-version-note { background: rgb(var(--field-rgb) / 0.72); border-color: rgb(var(--line-rgb) / 0.8); color: var(--text-soft); }
+.test-version-note.is-error { background: var(--err-bg); border-color: var(--err-border); color: var(--err-text); }
+.test-version-note.is-recommend { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
 .modal-foot { border-top-color: rgb(var(--line-rgb) / 0.62); background: rgb(var(--panel-rgb) / 0.98); }
 .version-tag { color: var(--text-muted); }
 .btn-secondary { background: rgb(var(--field-rgb)); border-color: rgb(var(--line-rgb) / 0.95); color: var(--text-soft); }

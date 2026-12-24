@@ -17,10 +17,12 @@ const { migrateLegacyData, discoverPortableLegacyDirs } = require('./storage.cjs
 const appearance = require('./appearance.cjs');
 const preferences = require('./preferences.cjs');
 const windowDock = require('./window-dock.cjs');
+const calendarHelpers = require('../shared/calendar-helpers.js');
 const { prepareNativeTrayHelper } = require('./tray-runtime.cjs');
 const { promoteOwnTrayIconInRegistry } = require('./tray-promotion.cjs');
 
 const APP_TITLE = 'FnCal Desktop';
+const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000;
 const ASSETS_DIR = path.join(__dirname, '..', '..', 'assets');
 const PRELOAD_PATH = path.join(__dirname, '..', 'preload.cjs');
 const RENDERER_HTML = path.join(__dirname, '..', 'renderer', 'index.html');
@@ -29,7 +31,7 @@ const DEFAULT_CONFIG = Object.freeze({
   pinned: false,
   weekStart: 1,
   launchAtStartup: false,
-  schemaVersion: 3,
+  schemaVersion: 4,
 });
 const MIN_WIDTH = 380;
 const MIN_HEIGHT = 460;
@@ -117,12 +119,15 @@ let trayPromotionTimer = null;
 let trayPromotionAttempts = 0;
 let trayHintShown = false;
 let manualResize = null;
+let passwordReentryRequired = false;
 const RESIZE_DIRECTIONS = new Set(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']);
 
 const runtime = {
   calendars: [],
   items: [],
   resources: [],
+  syncState: {},
+  serverVersion: '',
   range: null,
   sync: { status: 'idle', error: '', lastSyncAt: 0, source: '' },
 };
@@ -161,9 +166,14 @@ function safeStorageReady() {
 }
 
 function sealPassword(password) {
-  if (safeStorageReady()) return { passwordEnc: safeStorage.encryptString(password).toString('base64') };
-  // Extremely rare on Windows; keep the app usable on systems without DPAPI.
-  return { passwordPlain: Buffer.from(password, 'utf8').toString('base64') };
+  if (!safeStorageReady()) {
+    throw new CalDavError('系统安全存储（Windows 凭据加密）不可用，无法安全保存 CalDAV 密码。请检查系统凭据服务后重试，桌面端不会以明文或 base64 回退保存密码。', 'KEYCHAIN');
+  }
+  try {
+    return { passwordEnc: safeStorage.encryptString(password).toString('base64') };
+  } catch (err) {
+    throw new CalDavError('密码加密保存失败：' + (err && err.message ? err.message : String(err)), 'KEYCHAIN');
+  }
 }
 
 function readPassword(raw) {
@@ -173,14 +183,11 @@ function readPassword(raw) {
     try { return safeStorage.decryptString(Buffer.from(raw.passwordEnc, 'base64')); }
     catch { throw new CalDavError('无法解密已保存的密码（可能更换了 Windows 用户或复制了配置）。请打开设置重新输入密码。', 'KEYCHAIN'); }
   }
-  if (raw.passwordPlain) {
-    try { return Buffer.from(raw.passwordPlain, 'base64').toString('utf8'); } catch { return ''; }
-  }
   throw new CalDavError('尚未保存 CalDAV 密码，请打开设置填写。', 'CONFIG');
 }
 
 function hasSealedPassword(raw) {
-  return Boolean(raw && (raw.passwordEnc || raw.passwordPlain));
+  return Boolean(raw && raw.passwordEnc);
 }
 
 function loadConfig() {
@@ -188,17 +195,28 @@ function loadConfig() {
   const src = raw && typeof raw === 'object' ? raw : {};
   let normalizedUrl = '';
   try { normalizedUrl = src.serverUrl ? normalizeServerUrl(src.serverUrl) : ''; } catch { normalizedUrl = String(src.serverUrl || '').trim(); }
+  let passwordEnc = src.passwordEnc;
+  passwordReentryRequired = false;
+  const hadLegacyPlain = !passwordEnc && Boolean(src.passwordPlain);
+  if (hadLegacyPlain && safeStorageReady()) {
+    // One-time upgrade of builds that stored a base64 fallback: re-seal with
+    // Windows DPAPI when possible, then delete the insecure field.
+    try {
+      const legacy = Buffer.from(String(src.passwordPlain), 'base64').toString('utf8');
+      if (legacy) passwordEnc = safeStorage.encryptString(legacy).toString('base64');
+    } catch { /* require re-entry below */ }
+  }
+  if (hadLegacyPlain && !passwordEnc) passwordReentryRequired = true;
   // Preferences such as theme, opacity, window position and the saved server
   // address live in the same stable userData/config.json. Keep this object
   // even before a password is supplied, so updating the app or changing the
   // theme on first run never discards the address or appearance.
   const prefs = preferences.normalizePreferences(src);
   config = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     serverUrl: normalizedUrl,
     username: String(src.username || '').trim(),
-    passwordEnc: src.passwordEnc,
-    passwordPlain: src.passwordPlain,
+    passwordEnc,
     allowInsecure: Boolean(src.allowInsecure),
     pinned: Boolean(src.pinned),
     weekStart: prefs.weekStart,
@@ -208,8 +226,9 @@ function loadConfig() {
     dock: windowDock.normalizeAnchor(src.dock),
   };
   // Normalize/migrate in place. Existing serverUrl, sealed password and the
-  // separate cache/outbox files stay untouched.
-  if (!raw || Number(raw.schemaVersion) !== 3 || normalizedUrl !== src.serverUrl) persistConfig();
+  // separate cache/outbox files stay untouched; legacy base64 passwords are
+  // removed from disk immediately.
+  if (!raw || Number(raw.schemaVersion) !== 4 || normalizedUrl !== src.serverUrl || 'passwordPlain' in src) persistConfig();
 }
 
 function isConfigured() {
@@ -227,6 +246,8 @@ function loadCache() {
   runtime.calendars = [];
   runtime.items = [];
   runtime.resources = [];
+  runtime.syncState = {};
+  runtime.serverVersion = '';
   runtime.range = null;
   cache = null;
   if (!isConfigured()) return;
@@ -238,6 +259,8 @@ function loadCache() {
   runtime.calendars = saved.calendars;
   runtime.items = saved.items;
   runtime.resources = saved.resources;
+  runtime.syncState = saved.syncState && typeof saved.syncState === 'object' ? saved.syncState : {};
+  runtime.serverVersion = String(saved.serverVersion || '');
   runtime.range = saved.range || null;
   runtime.sync = { status: 'idle', error: '', lastSyncAt: Number(saved.fetchedAt) || 0, source: 'cache' };
 }
@@ -246,11 +269,13 @@ function persistCache() {
   if (!isConfigured()) return false;
   try {
     writeJsonAtomic(paths.cache(), {
-      schemaVersion: 2,
+      schemaVersion: 3,
       accountKey: accountKey(config),
       calendars: runtime.calendars,
       items: runtime.items,
       resources: runtime.resources,
+      syncState: runtime.syncState,
+      serverVersion: runtime.serverVersion || '',
       range: runtime.range,
       fetchedAt: runtime.sync.lastSyncAt || Date.now(),
     });
@@ -319,16 +344,39 @@ function publicState() {
       launchAtStartup: config.launchAtStartup,
       appearance: { ...config.appearance },
     } : null,
+    connection: config ? {
+      serverUrl: config.serverUrl,
+      username: config.username,
+      passwordReentryRequired,
+    } : null,
     appearance: config ? { ...config.appearance } : appearance.normalizeAppearance(null),
     preferences: config
       ? { weekStart: config.weekStart, launchAtStartup: config.launchAtStartup }
       : preferences.normalizePreferences(null),
     calendars: runtime.calendars.map((c) => ({
-      id: c.id, displayName: c.displayName, color: c.color, order: c.order, components: c.components || [],
+      id: c.id,
+      displayName: c.displayName,
+      color: c.color,
+      order: c.order,
+      components: c.components || [],
+      description: c.description || '',
+      shared: Boolean(c.shared),
+      ownerName: c.ownerName || '',
+      ownerHref: c.ownerHref || '',
+      permission: c.permission || 'owner',
+      privileges: Array.isArray(c.privileges) ? c.privileges : [],
+      privilegesKnown: c.privilegesKnown === true,
+      canRead: c.canRead !== false,
+      canEdit: c.canEdit !== false,
+      canCreate: c.canCreate !== false,
+      canDelete: c.canDelete !== false,
+      canChangeRecurrence: c.canChangeRecurrence !== false,
     })),
     items: runtime.items,
     range: runtime.range,
     sync: runtime.sync,
+    serverVersion: runtime.serverVersion || '',
+    serverVersionNotice: calendarHelpers.fncalVersionNotice(runtime.serverVersion),
     network: getTransportStats(),
     outbox: taskOutbox ? taskOutbox.status() : { pending: 0, syncing: false, lastError: '', lastSuccessAt: 0, entries: [] },
     appVersion: app.getVersion(),
@@ -384,12 +432,25 @@ async function runSync(rangeInput, { reason = 'manual' } = {}) {
     // durable optimistic bodies below.
     let snapshot;
     let items = null;
+    let prevCalendars = runtime.calendars;
+    let prevResources = runtime.resources;
+    let prevSyncState = runtime.syncState;
+    const rememberPrevious = () => {
+      if (!snapshot) return;
+      prevCalendars = snapshot.calendars;
+      prevResources = snapshot.resources;
+      prevSyncState = snapshot.syncState || prevSyncState;
+    };
     for (;;) {
       if (taskOutbox && taskOutbox.size) {
         try { await taskOutbox.flush(); } catch { /* pending entries are overlaid below */ }
       }
       const mutationBefore = taskOutbox ? taskOutbox.mutationCount : 0;
-      snapshot = await fetchAll(cfg);
+      snapshot = await fetchAll(cfg, {
+        previousCalendars: prevCalendars,
+        previousResources: prevResources,
+        syncState: prevSyncState,
+      });
       if (token !== syncToken) return publicState();
       if (!taskOutbox) {
         items = await expandResources(snapshot.resources, snapshot.calendars, range);
@@ -402,21 +463,25 @@ async function runSync(rangeInput, { reason = 'manual' } = {}) {
         // and overlay the durable desired bodies. If it drained, fetch a
         // fresh snapshot so the newly uploaded task is part of the cache.
         if (taskOutbox.size) { items = await expandResources(snapshot.resources, snapshot.calendars, range); break; }
+        rememberPrevious();
         continue;
       }
-      if (taskOutbox.mutationCount !== mutationBefore) continue;
+      if (taskOutbox.mutationCount !== mutationBefore) { rememberPrevious(); continue; }
       items = await expandResources(snapshot.resources, snapshot.calendars, range);
-      if (taskOutbox.size || taskOutbox.mutationCount !== mutationBefore) { items = null; continue; }
+      if (taskOutbox.size || taskOutbox.mutationCount !== mutationBefore) { items = null; rememberPrevious(); continue; }
       break;
     }
     if (token !== syncToken) return publicState();
     runtime.calendars = snapshot.calendars;
     runtime.resources = snapshot.resources;
+    runtime.syncState = snapshot.syncState || {};
+    runtime.serverVersion = snapshot.serverVersion || runtime.serverVersion || '';
     runtime.items = items;
     runtime.range = range;
     runtime.sync = {
       status: 'ok', error: '', lastSyncAt: snapshot.fetchedAt, source: 'network',
       fullSyncAt: snapshot.fetchedAt, resourceCount: snapshot.resources.length,
+      incremental: snapshot.incremental || null,
     };
     if (taskOutbox) await taskOutbox.reapplyOptimistic();
     persistCache();
@@ -448,9 +513,14 @@ async function viewCachedRange(rangeInput) {
 }
 
 function scheduleAutoRefresh() {
-  // Deliberately disabled: only startup, an explicit manual refresh, or
-  // saving connection settings may perform a full network sync.
   if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+  if (!isConfigured()) return;
+  autoTimer = setInterval(() => {
+    if (isQuitting || !isConfigured() || activeSyncs > 0) return;
+    if (taskOutbox && taskOutbox.size) taskOutbox.flush().catch(() => {});
+    runSync(lastRange || getInitialRange(), { reason: 'auto' }).catch(() => {});
+  }, AUTO_SYNC_INTERVAL_MS);
+  if (autoTimer.unref) autoTimer.unref();
 }
 
 function applyLoginItemSetting(enabled) {
@@ -483,7 +553,7 @@ function validateConfigInput(input, existing) {
   if (!hasNewPassword && !(existing && hasSealedPassword(existing))) throw new CalDavError('请填写 CalDAV 密码。', 'CONFIG');
   const prefs = preferences.mergePreferences(input, existing || DEFAULT_CONFIG);
   const next = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     serverUrl,
     username,
     allowInsecure: Boolean(input.allowInsecure),
@@ -495,7 +565,7 @@ function validateConfigInput(input, existing) {
     dock: existing ? windowDock.normalizeAnchor(existing.dock) : windowDock.normalizeAnchor(input.dock),
   };
   if (hasNewPassword) Object.assign(next, sealPassword(input.password));
-  else { next.passwordEnc = existing.passwordEnc; next.passwordPlain = existing.passwordPlain; }
+  else next.passwordEnc = existing ? existing.passwordEnc : undefined;
   return next;
 }
 
@@ -515,10 +585,14 @@ async function saveConfigFromInput(input) {
     runtime.calendars = [];
     runtime.items = [];
     runtime.resources = [];
+    runtime.syncState = {};
+    runtime.serverVersion = '';
     runtime.range = null;
     runtime.sync = { status: 'idle', error: '', lastSyncAt: 0, source: '' };
     setupTaskOutbox();
   }
+  passwordReentryRequired = false;
+  scheduleAutoRefresh();
   lastRange = normalizeRange(input.__range) || lastRange;
   rebuildTrayMenu();
   emitState();
@@ -549,7 +623,17 @@ async function handleTestConnection(input) {
     const res = await testConnection({ ...candidate, password });
     return {
       ok: true,
-      calendars: res.calendars.map((c) => ({ displayName: c.displayName, color: c.color, components: c.components })),
+      serverVersion: res.serverVersion || '',
+      calendars: res.calendars.map((c) => ({
+        displayName: c.displayName,
+        color: c.color,
+        components: c.components,
+        shared: Boolean(c.shared),
+        ownerName: c.ownerName || '',
+        permission: c.permission || 'owner',
+        canEdit: c.canEdit !== false,
+        canCreate: c.canCreate !== false,
+      })),
     };
   } catch (err) {
     return { ok: false, error: friendlyError(err), code: err.code || 'ERROR' };
@@ -1347,6 +1431,7 @@ async function startApp() {
   if (taskOutbox && taskOutbox.size) {
     try { await taskOutbox.reapplyOptimistic(); } catch { /* full sync below re-applies again */ }
   }
+  scheduleAutoRefresh();
   registerIpc();
   nativeTheme.on('updated', () => { emitState(); });
   screen.on('display-metrics-changed', () => { setTimeout(reanchorCurrentDock, 120); });

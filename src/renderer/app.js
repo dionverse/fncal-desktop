@@ -4,7 +4,11 @@
   const api = window.fncalAPI;
   const L = window.FnCalLunar;
   const R = window.FnCalRecurrence;
-  const { itemSortKey, sortDayItems, isoWeekInfo, weekMondayInRow } = window.FnCalCalendarHelpers;
+  const {
+    itemSortKey, sortDayItems, isoWeekInfo, weekMondayInRow,
+    calendarAccess, calendarOwnerName, calendarIdentityLabel, calendarOwnershipText,
+    calendarRestriction, fncalVersionNotice, FNCAL_MIN_VERSION, FNCAL_RECOMMENDED_VERSION,
+  } = window.FnCalCalendarHelpers;
 
   const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
   const STEMS = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'];
@@ -28,6 +32,7 @@
     chevron: '<path d="m9 6 6 6-6 6"/>',
     list: '<path d="M8 7h11M8 12h11M8 17h11"/><circle cx="4.2" cy="7" r="1"/><circle cx="4.2" cy="12" r="1"/><circle cx="4.2" cy="17" r="1"/>',
     day: '<rect x="4" y="5.5" width="16" height="14" rx="2.5"/><path d="M4 10h16M8 3.5v3.5M16 3.5v3.5"/>',
+    users: '<circle cx="9" cy="8.5" r="3"/><path d="M3.8 19c.4-3.1 2.4-4.8 5.2-4.8s4.8 1.7 5.2 4.8"/><path d="M15.5 5.9a3 3 0 0 1 0 5.2M17.5 14.6c1.7.7 2.7 2.1 3 4.4"/>',
   };
 
   const els = {
@@ -360,6 +365,27 @@
     return cal && cal.displayName ? cal.displayName : 'FnCal';
   }
 
+  function itemCalendarLabel(item) {
+    const cal = calendarById(item.calendarId);
+    return cal ? calendarIdentityLabel(cal, app.state && app.state.calendars) : itemCalendarName(item);
+  }
+
+  function itemCalendarAccess(item) {
+    return calendarAccess(calendarById(item.calendarId));
+  }
+
+  function itemActionRestriction(item, action) {
+    if (!item) return '';
+    const cal = calendarById(item.calendarId);
+    if (!cal) return '';
+    return calendarRestriction(cal, action);
+  }
+
+  function hasWritableCalendar() {
+    const calendars = app.state && Array.isArray(app.state.calendars) ? app.state.calendars : [];
+    return calendars.some((cal) => calendarAccess(cal).canCreate);
+  }
+
   function itemKindLabel(item) { return item.kind === 'task' ? '任务' : '日程'; }
 
   function itemAppearsOnDay(item, dayStartMs, dayEndMs, dayKey) {
@@ -449,7 +475,7 @@
   }
 
   function itemCompactSub(item) {
-    const cal = itemCalendarName(item);
+    const cal = itemCalendarLabel(item);
     const isTask = item.kind === 'task';
     let time = '';
     if (item.allDay) {
@@ -540,8 +566,9 @@
     const configured = Boolean(app.state.configured);
     const cfg = app.state.config;
     const pinned = Boolean(cfg && cfg.pinned);
-    els.newBtn.disabled = !configured;
-    els.newBtn.title = configured ? '新建事项' : '连接 FnCal 后可新建事项';
+    const writable = hasWritableCalendar();
+    els.newBtn.disabled = !configured || !writable;
+    els.newBtn.title = !configured ? '连接 FnCal 后可新建事项' : (!writable ? '所有日历均为只读或共享日历，无法新建事项' : '新建事项');
     els.pinBtn.disabled = !configured;
     els.pinBtn.classList.toggle('is-active', pinned);
     els.pinBtn.setAttribute('aria-pressed', String(pinned));
@@ -550,8 +577,8 @@
     const syncing = app.state.sync && app.state.sync.status === 'syncing';
     els.refreshBtn.disabled = syncing;
     els.refreshBtn.classList.toggle('is-spinning', syncing);
-    els.refreshBtn.title = syncing ? '正在手动刷新…' : '手动刷新（F5），切换月份不会自动刷新';
-    els.refreshBtn.setAttribute('aria-label', syncing ? '正在手动刷新' : '手动刷新');
+    els.refreshBtn.title = syncing ? '正在同步…' : '手动刷新（F5）；每 5 分钟也会自动增量同步';
+    els.refreshBtn.setAttribute('aria-label', syncing ? '正在同步' : '手动刷新');
 
     // The tray icon is owned by the native helper; hiding the only window is
     // only offered once that icon is really registered and reachable again.
@@ -660,8 +687,9 @@
     }
     const title = createEl('span', 'chip-title', item.title || '（无标题）');
     chip.append(box, title);
-    chip.title = `${item.title || '（无标题）'} · ${itemCalendarName(item)} · ${item.completed ? '已完成' : '待办'}`;
-    chip.setAttribute('aria-label', `${item.title || '无标题'}，任务，${item.completed ? '已完成' : '待办'}，${itemCalendarName(item)}`);
+    const calLabel = itemCalendarLabel(item);
+    chip.title = `${item.title || '（无标题）'} · ${calLabel} · ${item.completed ? '已完成' : '待办'}`;
+    chip.setAttribute('aria-label', `${item.title || '无标题'}，任务，${item.completed ? '已完成' : '待办'}，${calLabel}`);
     return chip;
   }
 
@@ -677,8 +705,9 @@
     const mark = createEl('span', 'event-mark');
     const title = createEl('span', 'chip-title', item.title || '（无标题）');
     chip.append(mark, title);
-    chip.title = `${item.title || '（无标题）'} · ${itemCalendarName(item)} · ${item.allDay ? '全天' : '日程'}`;
-    chip.setAttribute('aria-label', `${item.title || '无标题'}，日程，${itemCalendarName(item)}`);
+    const calLabel = itemCalendarLabel(item);
+    chip.title = `${item.title || '（无标题）'} · ${calLabel} · ${item.allDay ? '全天' : '日程'}`;
+    chip.setAttribute('aria-label', `${item.title || '无标题'}，日程，${calLabel}`);
     return chip;
   }
 
@@ -1161,7 +1190,7 @@
   }
 
   function defaultTaskCalendar() {
-    return taskCalendars()[0] || null;
+    return taskCalendars().find((cal) => calendarAccess(cal).canCreate) || null;
   }
 
   function agendaVisible() {
@@ -1207,8 +1236,10 @@
       check.type = 'button';
       check.dataset.itemId = String(item.id || '');
       check.dataset.date = dayKey;
-      check.title = item.completed ? '恢复为未完成' : '标记为已完成';
-      check.setAttribute('aria-label', item.completed ? `恢复任务“${item.title || '无标题'}”为未完成` : `完成任务“${item.title || '无标题'}”`);
+      const completeRestriction = itemActionRestriction(item, item.recurrenceRule ? 'completeRecurring' : 'edit');
+      check.title = completeRestriction || (item.completed ? '恢复为未完成' : '标记为已完成');
+      check.disabled = Boolean(completeRestriction);
+      check.setAttribute('aria-label', completeRestriction || (item.completed ? `恢复任务“${item.title || '无标题'}”为未完成` : `完成任务“${item.title || '无标题'}”`));
       check.setAttribute('aria-pressed', String(Boolean(item.completed)));
       const ring = createEl('span', `agenda-ring${item.completed ? ' is-done' : ''}`);
       ring.style.borderColor = palette.accent;
@@ -1243,8 +1274,7 @@
     if (!app.state || !app.state.configured) { openSettingsModal(); return; }
     const cal = defaultTaskCalendar();
     if (!cal) {
-      showToast('没有可用的任务列表，请在新建议程或任务窗口中选择');
-      openEditorModal({ date });
+      showToast('没有可新建任务的任务列表：只读日历或共享日历不能新建任务');
       return;
     }
     const container = form.closest('.agenda-panel');
@@ -1363,9 +1393,11 @@
     const lunar = lunarFullText(date);
     copy.append(title, createEl('div', 'agenda-sub', `${lunar ? `${lunar} · ` : ''}${items.length} 项`));
     const actions = createEl('div', 'agenda-head-actions');
+    const anyWritable = hasWritableCalendar();
     const addBtn = createEl('button', 'agenda-add-btn');
     addBtn.type = 'button';
-    addBtn.title = '在这一天新建日程或任务';
+    addBtn.title = anyWritable ? '在这一天新建日程或任务' : '所有日历均为只读或共享日历，无法新建事项';
+    addBtn.disabled = !anyWritable;
     addBtn.setAttribute('aria-label', '在这一天新建日程或任务');
     addBtn.appendChild(icon('plus'));
     addBtn.addEventListener('click', () => openEditorModal({ date }));
@@ -1383,19 +1415,22 @@
     fragment.appendChild(head);
 
     if (configured) {
+      const quickCal = defaultTaskCalendar();
       const form = createEl('form', 'quick-add');
       form.autocomplete = 'off';
       const input = createEl('input', 'quick-add-input');
       input.type = 'text';
       input.maxLength = 160;
-      input.placeholder = '添加任务，回车保存';
+      input.placeholder = quickCal ? '添加任务，回车保存' : '没有可新建任务的任务列表（只读/共享不可新建）';
+      input.title = quickCal ? '' : '当前所有任务列表均为只读或共享日历，不能新建任务';
       input.value = app.quickAddDraft || '';
-      input.disabled = Boolean(app.quickAddPending);
+      input.disabled = Boolean(app.quickAddPending) || !quickCal;
       input.setAttribute('aria-label', `在 ${date.getMonth() + 1}月${date.getDate()}日 添加任务`);
       input.addEventListener('input', () => { app.quickAddDraft = input.value; });
       const submit = createEl('button', 'quick-add-btn', '添加');
       submit.type = 'submit';
-      submit.disabled = Boolean(app.quickAddPending);
+      submit.disabled = Boolean(app.quickAddPending) || !quickCal;
+      submit.title = input.title;
       form.append(input, submit);
       form.addEventListener('submit', (event) => {
         event.preventDefault();
@@ -1407,9 +1442,12 @@
     const list = createEl('div', 'agenda-panel-list');
     if (items.length === 0) {
       const empty = createEl('div', 'agenda-empty');
+      const emptySub = !configured
+        ? '连接 FnCal 后显示日程与任务'
+        : (anyWritable ? '在上方输入任务，或点击 + 新建日程' : '当前所有日历均为只读或共享日历，只能查看');
       empty.append(
         createEl('div', 'agenda-empty-title', '这一天没有安排'),
-        createEl('div', 'agenda-empty-sub', configured ? '在上方输入任务，或点击 + 新建日程' : '连接 FnCal 后显示日程与任务'),
+        createEl('div', 'agenda-empty-sub', emptySub),
       );
       list.appendChild(empty);
     } else {
@@ -1430,7 +1468,8 @@
     const foot = createEl('div', 'agenda-foot-links');
     const editLink = createEl('button', 'link-btn', '＋ 新建日程或任务');
     editLink.type = 'button';
-    editLink.title = '在这一天新建日程或任务';
+    editLink.disabled = !anyWritable;
+    editLink.title = anyWritable ? '在这一天新建日程或任务' : '所有日历均为只读或共享日历，无法新建事项';
     editLink.addEventListener('click', () => openEditorModal({ date }));
     foot.appendChild(editLink);
     const link = fncalDayLink(date);
@@ -1463,6 +1502,10 @@
     if (!itemId) return;
     const item = findItemById(itemId);
     if (item && item.kind !== 'task') return;
+    if (item) {
+      const restriction = itemActionRestriction(item, item.recurrenceRule ? 'completeRecurring' : 'edit');
+      if (restriction) { showToast(restriction); return; }
+    }
     // The completed row sinks below unfinished items through FLIP as soon as
     // the optimistic local state is applied by the main process.
     const result = await sendMutation({ action: 'complete', kind: 'task', itemId });
@@ -1494,10 +1537,9 @@
     const head = createEl('div', 'popover-head');
     const tag = createEl('span', 'popover-tag');
     tag.style.setProperty('--accent', isTask ? taskPalette(color).accent : eventFill(color));
-    const calendarName = itemCalendarName(item);
+    const calLabel = itemCalendarLabel(item);
     const kindLabel = itemKindLabel(item);
-    const badgeParts = [calendarName];
-    if (calendarName !== kindLabel) badgeParts.push(kindLabel);
+    const badgeParts = [calLabel, kindLabel];
     if (item.completed) badgeParts.push('已完成');
     tag.append(createEl('span', 'tag-dot'), createEl('span', '', badgeParts.join(' · ')));
     const closeBtn = createEl('button', 'icon-close');
@@ -1512,6 +1554,11 @@
     node.appendChild(createEl('div', 'popover-title', item.title || '（无标题）'));
 
     const meta = createEl('div', 'popover-meta');
+    const itemCal = calendarById(item.calendarId);
+    const access = calendarAccess(itemCal);
+    if (itemCal && (access.shared || access.permission === 'read-only')) {
+      meta.appendChild(metaRow('users', calendarOwnershipText(itemCal)));
+    }
     const timeText = itemTimeText(item);
     if (timeText) meta.appendChild(metaRow('clock', timeText));
     if (item.location) meta.appendChild(metaRow('location', String(item.location)));
@@ -1523,17 +1570,22 @@
 
     if (item.notes) node.appendChild(createEl('div', 'popover-notes', String(item.notes)));
 
+    const canEditAction = !itemActionRestriction(item, 'edit');
+    const canDeleteAction = !itemActionRestriction(item, 'delete');
+    const completeRestriction = isTask ? itemActionRestriction(item, item.recurrenceRule ? 'completeRecurring' : 'edit') : '';
     const actions = createEl('div', 'item-actions');
-    const editBtn = createEl('button', 'action-btn');
-    editBtn.type = 'button';
-    editBtn.dataset.action = 'edit';
-    editBtn.append(icon('edit'), createEl('span', '', '编辑'));
-    editBtn.addEventListener('click', () => {
-      closePopover(false);
-      openEditorModal({ item });
-    });
-    actions.appendChild(editBtn);
-    if (isTask) {
+    if (canEditAction) {
+      const editBtn = createEl('button', 'action-btn');
+      editBtn.type = 'button';
+      editBtn.dataset.action = 'edit';
+      editBtn.append(icon('edit'), createEl('span', '', '编辑'));
+      editBtn.addEventListener('click', () => {
+        closePopover(false);
+        openEditorModal({ item });
+      });
+      actions.appendChild(editBtn);
+    }
+    if (isTask && canEditAction && !completeRestriction) {
       const doneBtn = createEl('button', 'action-btn');
       doneBtn.type = 'button';
       doneBtn.dataset.action = 'complete';
@@ -1552,19 +1604,34 @@
       });
       actions.appendChild(doneBtn);
     }
-    const deleteBtn = createEl('button', 'action-btn action-btn--danger');
-    deleteBtn.type = 'button';
-    deleteBtn.dataset.action = 'delete';
-    deleteBtn.append(icon('trash'), createEl('span', '', '删除'));
-    deleteBtn.addEventListener('click', () => {
-      closePopover(false);
-      openDeleteModal(item);
-    });
-    actions.appendChild(deleteBtn);
-    node.appendChild(actions);
+    if (canDeleteAction) {
+      const deleteBtn = createEl('button', 'action-btn action-btn--danger');
+      deleteBtn.type = 'button';
+      deleteBtn.dataset.action = 'delete';
+      deleteBtn.append(icon('trash'), createEl('span', '', '删除'));
+      deleteBtn.addEventListener('click', () => {
+        closePopover(false);
+        openDeleteModal(item);
+      });
+      actions.appendChild(deleteBtn);
+    }
+    if (actions.childElementCount > 0) node.appendChild(actions);
 
     const foot = createEl('div', 'popover-foot');
-    foot.appendChild(createEl('span', 'readonly-note', item.recurringInstance ? '重复事项 · 仅修改或删除本次' : '写入 FnCal CalDAV'));
+    let footNote = item.recurringInstance ? '重复事项 · 仅修改或删除本次' : '写入 FnCal CalDAV';
+    if (itemCal && access.shared) {
+      const owner = calendarOwnerName(itemCal) || '未知发起人';
+      footNote = access.canEdit
+        ? `共享日历 · 发起人：${owner} · 可修改已有事项，不能新建/删除/改重复规则`
+        : `只读共享日历 · 发起人：${owner} · 仅可查看`;
+    } else if (itemCal && !access.canEdit) {
+      footNote = '只读日历 · 仅可查看';
+    } else if (itemCal && !access.canDelete) {
+      footNote = '仅可修改已有事项 · 不能删除';
+    } else if (itemCal && !access.canChangeRecurrence && isTask && item.recurrenceRule) {
+      footNote = '可修改已有事项 · 不能改重复规则';
+    }
+    foot.appendChild(createEl('span', 'readonly-note', footNote));
     let dateForLink = null;
     if (item.startDate) dateForLink = parseDateKey(item.startDate);
     if (!dateForLink && Number.isFinite(Number(item.startMs))) dateForLink = new Date(Number(item.startMs));
@@ -1595,6 +1662,9 @@
     addItem.type = 'button';
     addItem.setAttribute('role', 'menuitem');
     addItem.dataset.action = 'new';
+    const anyWritable = hasWritableCalendar();
+    addItem.disabled = !anyWritable;
+    addItem.title = anyWritable ? '新建日程或任务' : '所有日历均为只读或共享日历，无法新建事项';
     addItem.append(icon('plus'), createEl('span', '', '新建日程或任务'));
     addItem.addEventListener('click', () => {
       closeContext();
@@ -1677,22 +1747,26 @@
     return result;
   }
 
-  function populateCalendarSelect(select, kind, preferredId) {
+  function populateCalendarSelect(select, kind, preferredId, { forCreate = false } = {}) {
     const component = kind === 'task' ? 'VTODO' : 'VEVENT';
-    const calendars = (app.state.calendars || []).filter((cal) => !Array.isArray(cal.components)
-      || cal.components.length === 0 || cal.components.includes(component));
+    const allCalendars = app.state.calendars || [];
+    const calendars = allCalendars.filter((cal) => (!Array.isArray(cal.components)
+      || cal.components.length === 0 || cal.components.includes(component))
+      && (!forCreate || calendarAccess(cal).canCreate));
     select.replaceChildren();
     if (calendars.length === 0) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = kind === 'task' ? '没有可用的任务列表' : '没有可用的日历';
+      opt.textContent = forCreate
+        ? (kind === 'task' ? '没有可新建任务的可写列表' : '没有可新建日程的可写日历')
+        : (kind === 'task' ? '没有可用的任务列表' : '没有可用的日历');
       select.appendChild(opt);
       return;
     }
     for (const cal of calendars) {
       const opt = document.createElement('option');
       opt.value = String(cal.id);
-      opt.textContent = String(cal.displayName || '未命名列表');
+      opt.textContent = calendarIdentityLabel(cal, allCalendars);
       select.appendChild(opt);
     }
     if (preferredId && calendars.some((cal) => String(cal.id) === String(preferredId))) {
@@ -1708,8 +1782,23 @@
       return;
     }
     if (app.modal && app.modal.open) return;
+    if (!item && !hasWritableCalendar()) {
+      showToast('没有可新建事项的可写日历：只读日历或共享日历不能新建事项。');
+      return;
+    }
+    if (item) {
+      const restriction = itemActionRestriction(item, 'edit');
+      if (restriction) {
+        showToast(restriction);
+        return;
+      }
+    }
     closeTransient();
     const creating = !item;
+    const editingCal = item ? calendarById(item.calendarId) : null;
+    const editingAccess = item ? calendarAccess(editingCal) : null;
+    const recurrenceLocked = Boolean(!creating && item.kind === 'task'
+      && editingAccess && !editingAccess.canChangeRecurrence);
     let selectedKind = item ? item.kind : 'event';
     const baseDate = date instanceof Date && !Number.isNaN(date.getTime())
       ? date
@@ -1761,9 +1850,17 @@
     const initialAllDay = item && item.kind === 'event' ? Boolean(item.allDay) : true;
     const initialColor = item && isHex(item.manualColor) ? item.manualColor.toLowerCase() : '';
     const titleLabel = item ? `编辑${itemKindLabel(item)}` : '新建事项';
-    const subLabel = item
+    let subLabel = item
       ? (item.recurringInstance ? '此修改只作用于当前这次重复事项，其它日期保持不变。' : (item.kind === 'task' ? '修改先保存在本地并立即生效，后台写入 FnCal；上传失败会自动重试。' : '修改后立即写回 FnCal，可在网页端和其它设备看到。'))
       : '任务新建后先保存在本地并立即显示，后台写入 FnCal；上传失败会自动重试。日程创建后写入 FnCal。';
+    if (item && editingCal && editingAccess && editingAccess.shared) {
+      const owner = calendarOwnerName(editingCal) || '未知发起人';
+      subLabel = editingAccess.canEdit
+        ? `共享日历（发起人：${owner}，我的权限：${editingAccess.permissionLabel}）· 可修改已有事项；不能新建、删除或修改重复规则。`
+        : `只读共享日历（发起人：${owner}，我的权限：${editingAccess.permissionLabel}）· 仅可查看。`;
+    } else if (item && editingCal && editingAccess && editingAccess.permission === 'read-only') {
+      subLabel = '只读日历 · 仅可查看。';
+    }
 
     const colorOptions = ITEM_COLORS.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
     const backdrop = createEl('div', 'modal-backdrop');
@@ -2239,10 +2336,24 @@
       if (!silent) { /* validation errors are surfaced by the submit handler */ }
       return { ok: true, rule: normalized };
     };
+    const applyRecurrenceLock = () => {
+      if (!recurrenceLocked) return;
+      repeatSelect.disabled = true;
+      repeatCustom.querySelectorAll('input, select, button').forEach((el) => { el.disabled = true; });
+    };
     const syncRepeatPanels = () => {
-      repeatSelect.disabled = Boolean(initialTaskUnsupported && !creating);
-      repeatUnsupported.hidden = !(initialTaskUnsupported && !creating);
+      const unsupported = Boolean(initialTaskUnsupported && !creating);
+      repeatSelect.disabled = unsupported;
+      repeatUnsupported.hidden = !unsupported;
+      if (recurrenceLocked) {
+        repeatSelect.disabled = true;
+        repeatUnsupported.hidden = false;
+        repeatUnsupported.textContent = (initialTaskRule || unsupported)
+          ? '共享日历不能修改重复规则；保存时会保留原有的重复设置。'
+          : '共享日历不能设置或修改重复规则。';
+      }
       syncRepeatCustomPanels();
+      applyRecurrenceLock();
       updateRepeatSummary();
     };
 
@@ -2360,7 +2471,7 @@
       kindTaskBtn.setAttribute('aria-pressed', String(kind === 'task'));
       eventFields.hidden = kind !== 'event';
       taskFields.hidden = kind !== 'task';
-      populateCalendarSelect(calSelect, kind, preferredCalendar || (creating ? null : (item && item.calendarId)));
+      populateCalendarSelect(calSelect, kind, preferredCalendar || (creating ? null : (item && item.calendarId)), { forCreate: creating });
       updateAllDayVisibility();
     };
     applyKind(selectedKind, creating ? null : item.calendarId);
@@ -2402,8 +2513,9 @@
       if (item && item.kind === 'task' && !busy) {
         taskAllDayInput.disabled = false;
         dueTimeInput.disabled = taskAllDayInput.checked;
-        repeatSelect.disabled = Boolean(initialTaskUnsupported);
+        repeatSelect.disabled = Boolean(initialTaskUnsupported || recurrenceLocked);
       }
+      if (recurrenceLocked && !busy) applyRecurrenceLock();
       if (!item || item.kind !== 'task') taskAllDayInput.disabled = false;
       saveBtn.classList.toggle('is-busy', busy);
       saveLabel.textContent = busy ? '正在写入…' : (creating ? '创建事项' : '保存修改');
@@ -2443,7 +2555,7 @@
       const color = colorSelect.value || null;
       const payload = { action: creating ? 'create' : 'update', kind: selectedKind, title, notes };
       if (creating) {
-        if (!calSelect.value) { fail(selectedKind === 'task' ? '没有可用于新建任务的列表。' : '没有可用于新建日程的日历。', calSelect); return; }
+        if (!calSelect.value) { fail(selectedKind === 'task' ? '没有可新建任务的可写列表：只读日历或共享日历不能新建任务。' : '没有可新建日程的可写日历：只读日历或共享日历不能新建日程。', calSelect); return; }
         payload.calendarId = calSelect.value;
       } else {
         payload.itemId = item.id;
@@ -2488,7 +2600,18 @@
         payload.allDay = ctx.allDay;
         if (!ctx.allDay) payload.dueTime = ctx.dueTime;
         const keepUnsupported = Boolean(initialTaskUnsupported && !creating);
-        if (keepUnsupported) {
+        if (recurrenceLocked) {
+          if (initialTaskUnsupported || (!item.recurrence && item.rruleRaw)) {
+            payload.preserveUnsupportedRecurrence = true;
+          } else if (item.recurrence && typeof item.recurrence === 'object') {
+            const original = { ...item.recurrence };
+            if (Array.isArray(item.recurrence.byWeekday)) original.byWeekday = [...item.recurrence.byWeekday];
+            payload.recurrence = original;
+            if (Number.isFinite(Number(item.repeatAnchor))) payload.repeatAnchor = Number(item.repeatAnchor);
+          } else {
+            payload.recurrence = null;
+          }
+        } else if (keepUnsupported) {
           payload.preserveUnsupportedRecurrence = true;
         } else if (repeatKey === 'none') {
           payload.recurrence = null;
@@ -2528,6 +2651,11 @@
   function openDeleteModal(item) {
     if (!item || !app.state || !app.state.configured) return;
     if (app.modal && app.modal.open) return;
+    const restriction = itemActionRestriction(item, 'delete');
+    if (restriction) {
+      showToast(restriction);
+      return;
+    }
     closeTransient();
     const kindLabel = itemKindLabel(item);
     const onlyThis = item.kind === 'event' && item.recurringInstance;
@@ -2619,7 +2747,7 @@
     }
   }
 
-  function setTestResult(kind, message, calendars) {
+  function setTestResult(kind, message, calendars, meta = {}) {
     if (!app.modal) return;
     const el = app.modal.root.querySelector('#settings-test-result');
     if (!el) return;
@@ -2627,15 +2755,25 @@
     el.replaceChildren();
     if (kind === 'success') {
       const cals = Array.isArray(calendars) ? calendars : [];
-      const prefix = cals.length > 0 ? `连接成功，发现 ${cals.length} 个日历：` : '连接成功，但未发现任何日历。请确认这个账号下有日历。';
+      const serverVersion = String(meta.serverVersion || '').trim();
+      const versionNotice = fncalVersionNotice(serverVersion);
+      const versionPrefix = serverVersion ? `FnCal ${serverVersion} · ` : '';
+      const prefix = cals.length > 0
+        ? `${versionPrefix}连接成功，发现 ${cals.length} 个日历：`
+        : `${versionPrefix}连接成功，但未发现任何日历。请确认这个账号下有日历。`;
       el.appendChild(createEl('div', '', prefix));
+      if (versionNotice && versionNotice.level !== 'ok') {
+        el.appendChild(createEl('div', `test-version-note is-${versionNotice.level}`, versionNotice.message));
+      } else if (!versionNotice) {
+        el.appendChild(createEl('div', 'test-version-note', `未检测到 FnCal 版本；桌面端要求 FnCal ${FNCAL_MIN_VERSION} 或以上（建议 ${FNCAL_RECOMMENDED_VERSION}），新建事项使用 @fncal-desktop UID。`));
+      }
       if (cals.length > 0) {
         const list = createEl('div', 'test-cal-list');
         for (const cal of cals) {
           const item = createEl('span', 'test-cal');
           const dot = createEl('span', 'test-cal-dot');
           dot.style.background = isHex(cal.color) ? cal.color : '#3272d9';
-          item.append(dot, createEl('span', '', cal.displayName || '未命名日历'));
+          item.append(dot, createEl('span', '', calendarIdentityLabel(cal, cals)));
           list.appendChild(item);
         }
         el.appendChild(list);
@@ -2673,12 +2811,17 @@
   function refreshModalSavedState() {
     if (!app.modal) return;
     const cfg = app.state && app.state.config;
+    const conn = (app.state && app.state.connection) || {};
     if (!app.modal.root || !app.modal.root.isConnected) return;
     const pwInput = app.modal.root.querySelector('#settings-password');
     if (pwInput) {
       const saved = Boolean(cfg && cfg.hasPassword);
-      pwInput.placeholder = saved ? '已保存，留空则不修改' : 'CalDAV 密码或应用专用密码';
+      pwInput.placeholder = conn.passwordReentryRequired
+        ? '请重新输入 CalDAV 密码'
+        : (saved ? '已保存，留空则不修改' : 'CalDAV 密码或应用专用密码');
     }
+    const reentryWarn = app.modal.root.querySelector('#settings-password-reentry');
+    if (reentryWarn) reentryWarn.hidden = !conn.passwordReentryRequired;
     const title = app.modal.root.querySelector('#settings-title');
     if (title) title.textContent = cfg ? 'FnCal 连接与设置' : '连接 FnCal';
     const openLink = app.modal.root.querySelector('#settings-open-fncal');
@@ -2691,12 +2834,14 @@
     if (app.modal && app.modal.open) return;
     closeTransient();
     const cfg = app.state && app.state.config;
+    const conn = (app.state && app.state.connection) || {};
     const statePreferences = (app.state && app.state.preferences) || {};
     const stateAppearance = (app.state && app.state.appearance) || { theme: 'system', opacity: 94, showWeek: true };
     const defaults = {
-      serverUrl: cfg ? cfg.serverUrl : '',
-      username: cfg ? cfg.username : '',
+      serverUrl: conn.serverUrl || (cfg ? cfg.serverUrl : ''),
+      username: conn.username || (cfg ? cfg.username : ''),
       password: '',
+      passwordReentryRequired: Boolean(conn.passwordReentryRequired),
       allowInsecure: cfg ? Boolean(cfg.allowInsecure) : false,
       weekStart: statePreferences.weekStart !== undefined
         ? (Number(statePreferences.weekStart) === 0 ? 0 : 1)
@@ -2735,6 +2880,11 @@
                 <label class="form-label" for="settings-url">服务器地址</label>
                 <input class="field-input" id="settings-url" name="serverUrl" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="http://192.168.1.20:5288" aria-describedby="settings-url-hint">
                 <div class="field-hint" id="settings-url-hint">填写 FnCal 首页地址即可，例如 <code>http://192.168.1.20:5288</code> 或 <code>https://你的域名</code>。</div>
+                <div class="field-hint" id="settings-version-hint">桌面端要求 FnCal ${FNCAL_MIN_VERSION} 或以上（建议 ${FNCAL_RECOMMENDED_VERSION}）：1.0.24 及更早会拒绝桌面端新建的 @fncal-desktop UID；1.0.27 起完善共享日历权限与增量同步。</div>
+                <div class="warn-note" id="settings-server-version-warning" hidden>
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3.5 19h17L12 4Z"/><path d="M12 9.5v4.5M12 16.7v.2"/></svg>
+                  <span></span>
+                </div>
               </div>
               <div class="field-row">
                 <div class="form-group">
@@ -2746,6 +2896,10 @@
                   <input class="field-input" id="settings-password" name="password" type="password" autocomplete="off" placeholder="CalDAV 密码或应用专用密码">
                 </div>
               </div>
+              <div class="warn-note" id="settings-password-reentry" hidden>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3.5 19h17L12 4Z"/><path d="M12 9.5v4.5M12 16.7v.2"/></svg>
+                <span>系统安全存储不可用，旧版保存的明文密码已清除。请重新输入 CalDAV 密码并保存；桌面端不再以 base64 等可逆方式保存密码。</span>
+              </div>
               <div class="warn-note" id="settings-http-warning" hidden>
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3.5 19h17L12 4Z"/><path d="M12 9.5v4.5M12 16.7v.2"/></svg>
                 <span>当前使用 HTTP，用户名和密码会以明文在网络中传输。建议只在可信局域网使用，或为 FnCal 配置 HTTPS。</span>
@@ -2754,9 +2908,13 @@
                 <input type="checkbox" id="settings-insecure">
                 <span class="check-copy">
                   <span class="check-title">信任自签名或自定义 HTTPS 证书</span>
-                  <span class="check-hint">仅当 FnCal 使用自签名证书时开启。开启后不校验 TLS 证书，会降低连接安全性。</span>
+                  <span class="check-hint">仅当 FnCal 使用自签名证书时开启。开启后不校验 TLS 证书，存在中间人攻击风险；建议优先在 Windows 中信任该证书。</span>
                 </span>
               </label>
+              <div class="warn-note" id="settings-insecure-warning" hidden>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3.5 19h17L12 4Z"/><path d="M12 9.5v4.5M12 16.7v.2"/></svg>
+                <span>已关闭 TLS 证书校验：连接可能被中间人监听或篡改。仅建议在可信网络中连接自己控制的自签名证书服务器，并在证书受信任后关闭此选项。</span>
+              </div>
               <div class="test-row">
                 <button type="button" class="btn btn-secondary" id="settings-test">
                   <span class="btn-spinner dark"></span><span class="btn-label">测试连接</span>
@@ -2804,7 +2962,7 @@
               </div>
               <div class="form-group">
                 <span class="form-label">同步方式</span>
-                <div class="field-hint sync-policy-note">启动时全量同步并缓存；切换月份只读本地，不再自动刷新。需要更新时请点击顶部的刷新按钮或按 F5。</div>
+                <div class="field-hint sync-policy-note">启动时读取本地缓存，随后每 5 分钟自动同步一次；写入后只增量更新发生变化的日历（优先使用 CalDAV sync-collection / ctag，服务器不支持时自动回退全量同步）。需要立即更新时可点击顶部刷新按钮或按 F5。</div>
               </div>
             </div>
             <label class="check-row">
@@ -2856,11 +3014,21 @@
     const opacityInput = q('#settings-opacity');
     const opacityValue = q('#settings-opacity-value');
     const httpWarn = q('#settings-http-warning');
+    const insecureWarn = q('#settings-insecure-warning');
+    const reentryWarn = q('#settings-password-reentry');
+    const versionWarn = q('#settings-server-version-warning');
     const form = q('#settings-form');
 
     urlInput.value = defaults.serverUrl;
     userInput.value = defaults.username;
     pwInput.value = '';
+    if (defaults.passwordReentryRequired) pwInput.placeholder = '请重新输入 CalDAV 密码';
+    reentryWarn.hidden = !defaults.passwordReentryRequired;
+    const stateVersionNotice = app.state && app.state.serverVersionNotice;
+    if (stateVersionNotice && stateVersionNotice.level !== 'ok' && stateVersionNotice.message) {
+      versionWarn.hidden = false;
+      versionWarn.querySelector('span').textContent = stateVersionNotice.message;
+    }
     insecureInput.checked = defaults.allowInsecure;
     startupInput.checked = defaults.launchAtStartup;
     showWeekInput.checked = defaults.showWeek;
@@ -2943,7 +3111,12 @@
       const value = urlInput.value.trim().toLowerCase();
       httpWarn.hidden = !value.startsWith('http://');
     };
+    const updateInsecureWarning = () => {
+      insecureWarn.hidden = !insecureInput.checked;
+    };
     updateHttpWarning();
+    updateInsecureWarning();
+    insecureInput.addEventListener('change', () => { updateInsecureWarning(); modalError(''); });
     urlInput.addEventListener('input', () => { updateHttpWarning(); modalError(''); urlInput.classList.remove('has-error'); });
 
     els.modalRoot.replaceChildren(backdrop);
@@ -2998,8 +3171,8 @@
         return;
       }
       const saved = app.modal.savedConfig;
-      const canReusePassword = Boolean(saved && saved.hasPassword && !payload.password
-        && saved.serverUrl === payload.serverUrl && saved.username === payload.username);
+      const canReusePassword = Boolean(saved && saved.hasPassword && !defaults.passwordReentryRequired
+        && !payload.password && saved.serverUrl === payload.serverUrl && saved.username === payload.username);
       if (!payload.password && !canReusePassword) {
         pwInput.classList.add('has-error');
         pwInput.focus();
@@ -3014,7 +3187,7 @@
       if (!app.modal || !app.modal.root.isConnected) return;
       setModalBusy('test', false);
       if (result && result.ok) {
-        setTestResult('success', '', result.calendars || []);
+        setTestResult('success', '', result.calendars || [], { serverVersion: result.serverVersion });
       } else {
         setTestResult('error', `连接失败：${result && result.error ? result.error : '未知错误'}`);
       }
@@ -3039,7 +3212,7 @@
         return;
       }
       const saved = app.modal.savedConfig;
-      if (!payload.password && !(saved && saved.hasPassword)) {
+      if (!payload.password && !(saved && saved.hasPassword && !defaults.passwordReentryRequired)) {
         pwInput.classList.add('has-error'); pwInput.focus();
         modalError('请填写 CalDAV 密码。');
         return;
@@ -3280,7 +3453,9 @@
     if (!event.isPrimary || event.button !== 0 || app.drag || !app.state) return;
     const chip = event.target.closest ? event.target.closest('.chip[data-item-id]') : null;
     const cell = chip ? chip.closest('.day[data-date]') : null;
-    if (!chip || !cell || !findItemById(chip.dataset.itemId)) return;
+    const item = chip ? findItemById(chip.dataset.itemId) : null;
+    if (!item || !cell) return;
+    if (itemActionRestriction(item, 'edit')) return;
     // Pointer capture begins only after movement passes a small threshold, so
     // ordinary clicks keep their native button behavior.
     app.drag = {

@@ -72,6 +72,9 @@ async function makeCalDav(t) {
   let revision = 0;
   let failNextPuts = 0;
   let failNextDeletes = 0;
+  let nextPutFailure = null;
+  let nextDeleteFailure = null;
+  let strictDeletes = false;
   let putGate = null;
   let autoArchive = false;
   const server = await listen((req, res) => {
@@ -101,6 +104,13 @@ async function makeCalDav(t) {
           failNextPuts -= 1;
           res.writeHead(503, { 'Content-Type': 'text/plain' });
           res.end('temporarily unavailable');
+          return;
+        }
+        if (nextPutFailure) {
+          const failure = nextPutFailure;
+          nextPutFailure = null;
+          res.writeHead(failure.status, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end(failure.body);
           return;
         }
         if (req.headers['if-none-match'] === '*' && current) {
@@ -137,6 +147,25 @@ async function makeCalDav(t) {
           res.end('temporarily unavailable');
           return;
         }
+        if (nextDeleteFailure) {
+          const failure = nextDeleteFailure;
+          nextDeleteFailure = null;
+          res.writeHead(failure.status, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end(failure.body);
+          return;
+        }
+        if (strictDeletes) {
+          if (!req.headers['if-match']) {
+            res.writeHead(428, { 'Content-Type': 'text/plain' });
+            res.end('If-Match required');
+            return;
+          }
+          if (!current || req.headers['if-match'] !== current.etag) {
+            res.writeHead(412, { 'Content-Type': 'text/plain' });
+            res.end('precondition failed');
+            return;
+          }
+        }
         if (!current) { res.writeHead(404); res.end(); return; }
         store.delete(req.url);
         res.writeHead(204); res.end();
@@ -151,6 +180,9 @@ async function makeCalDav(t) {
     base, store, requests,
     failNextPuts(count) { failNextPuts = count; },
     failNextDeletes(count) { failNextDeletes = count; },
+    failNextPutWith(status, body) { nextPutFailure = { status, body: String(body || '') }; },
+    failNextDeleteWith(status, body) { nextDeleteFailure = { status, body: String(body || '') }; },
+    setStrictDeletes(value) { strictDeletes = Boolean(value); },
     setAutoArchive(value) { autoArchive = Boolean(value); },
     holdNextPut() {
       let markArrived;
@@ -1107,4 +1139,95 @@ test('legacy queued client history copies are dropped when the outbox loads', as
   assert.equal('historyOf' in rewritten.entries[0], false);
   assert.equal('historyCompletedAt' in rewritten.entries[0], false);
   queue.stop();
+});
+
+test('outbox DELETE sends If-Match and reconciles a 412 by GET then retrying with the fresh ETag', async (t) => {
+  const s = await makeCalDav(t);
+  s.setStrictDeletes(true);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fncal-outbox-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runtime = runtimeFor();
+  const uid = 'desktop-delete-if-match@fncal-desktop';
+  const seeded = seedExistingTask(s, runtime, uid, '条件删除任务');
+  // The server copy changed after the client snapshot: the first conditional
+  // DELETE must fail with 412 and the second must use the ETag read from GET.
+  s.store.set(seeded.href, { raw: seeded.raw, etag: '"server-new"' });
+  const queue = outboxFor(t, s, runtime, path.join(dir, 'outbox.json'));
+  await queue.enqueueDelete({ kind: 'delete', url: seeded.url, href: seeded.href, calendarId: 'tasks', uid });
+  assert.equal(await queue.flush(), true);
+  assert.equal(queue.size, 0);
+  assert.deepEqual(s.requests.map((r) => r.method), ['DELETE', 'GET', 'DELETE']);
+  const deletes = s.requests.filter((r) => r.method === 'DELETE');
+  assert.equal(deletes[0].headers['if-match'], '"seed-1"');
+  assert.equal(deletes[1].headers['if-match'], '"server-new"');
+  assert.equal(s.requests.find((r) => r.method === 'GET').url, seeded.href);
+  assert.equal(s.store.has(seeded.href), false);
+  queue.stop();
+});
+
+test('outbox 403 failures map to specific shared-calendar reasons, version guidance or server details', async (t) => {
+  const s = await makeCalDav(t);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fncal-outbox-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // Shared read-write calendar: cannot create or delete.
+  const sharedRuntime = runtimeFor();
+  sharedRuntime.calendars = [{
+    id: 'tasks', displayName: '团队任务', url: `${s.base}cal/tasks/`, components: ['VTODO'],
+    shared: true, ownerName: '张三', privilegesKnown: true, privileges: ['read', 'write-content'],
+  }];
+  const sharedQueue = outboxFor(t, s, sharedRuntime, path.join(dir, 'shared.json'));
+  const createUid = 'shared-create-denied@fncal-desktop';
+  s.failNextPutWith(403, '<D:error xmlns:D="DAV:"><D:need-privileges/></D:error>');
+  await sharedQueue.enqueue(changeFor(s, createUid, taskRaw({ uid: createUid, summary: '共享新建' })));
+  assert.equal(await sharedQueue.flush(), false);
+  assert.match(sharedQueue.status().lastError, /共享日历（发起人：张三）/);
+  assert.match(sharedQueue.status().lastError, /读写成员不能新建事项/);
+  assert.doesNotMatch(sharedQueue.status().lastError, /可能是只读日历/);
+  sharedQueue._internal.entries.length = 0;
+  sharedQueue.stop();
+
+  const deleteRuntime = runtimeFor();
+  deleteRuntime.calendars = sharedRuntime.calendars.map((cal) => ({ ...cal }));
+  const deleteUid = 'shared-delete-denied@fncal-desktop';
+  const seededDelete = seedExistingTask(s, deleteRuntime, deleteUid, '共享删除');
+  const deleteQueue = outboxFor(t, s, deleteRuntime, path.join(dir, 'shared-delete.json'));
+  await deleteQueue.enqueueDelete({ kind: 'delete', url: seededDelete.url, href: seededDelete.href, calendarId: 'tasks', uid: deleteUid });
+  s.failNextDeleteWith(403, 'shared delete forbidden');
+  assert.equal(await deleteQueue.flush(), false);
+  assert.match(deleteQueue.status().lastError, /读写成员只能修改已有事项，不能删除事项/);
+  deleteQueue.stop();
+
+  // Personal writable calendar + old server version: a 403 create mentions
+  // the FnCal version requirement and the server detail.
+  const legacyRuntime = runtimeFor();
+  legacyRuntime.serverVersion = '1.0.24';
+  const legacyQueue = outboxFor(t, s, legacyRuntime, path.join(dir, 'legacy.json'));
+  const legacyUid = 'legacy-create-denied@fncal-desktop';
+  s.failNextPutWith(403, 'UID 后缀不受支持');
+  await legacyQueue.enqueue(changeFor(s, legacyUid, taskRaw({ uid: legacyUid, summary: '旧版新建' })));
+  assert.equal(await legacyQueue.flush(), false);
+  const legacyError = legacyQueue.status().lastError;
+  assert.match(legacyError, /1\.0\.24 版本过旧/);
+  assert.match(legacyError, /1\.0\.27/);
+  assert.match(legacyError, /UID 后缀不受支持/);
+  legacyQueue.stop();
+
+  // Updating an existing shared item: a 403 with a server reason is surfaced
+  // verbatim instead of the old generic read-only guess.
+  const updateRuntime = runtimeFor();
+  updateRuntime.calendars = sharedRuntime.calendars.map((cal) => ({ ...cal }));
+  const updateUid = 'shared-update-denied@fncal-desktop';
+  const seededUpdate = seedExistingTask(s, updateRuntime, updateUid, '共享更新');
+  const updateQueue = outboxFor(t, s, updateRuntime, path.join(dir, 'shared-update.json'));
+  const updatedRaw = taskRaw({ uid: updateUid, summary: '共享改名', extra: ['SEQUENCE:2'] });
+  await updateQueue.enqueue(changeFor(s, updateUid, updatedRaw, 'update'));
+  s.failNextPutWith(403, '该共享日历不允许修改重复规则');
+  assert.equal(await updateQueue.flush(), false);
+  const updateError = updateQueue.status().lastError;
+  assert.match(updateError, /HTTP 403/);
+  assert.match(updateError, /该共享日历不允许修改重复规则/);
+  assert.doesNotMatch(updateError, /可能是只读日历/);
+  assert.equal(s.store.has(seededUpdate.href), true);
+  updateQueue.stop();
 });

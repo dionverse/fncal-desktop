@@ -14,6 +14,7 @@ const crypto = require('node:crypto');
 const caldav = require('./caldav.cjs');
 const { expandResources, putResource, getResource } = caldav;
 const { parseICS } = require('./ics.cjs');
+const calendarHelpers = require('../shared/calendar-helpers.js');
 
 const IGNORED_PROPERTIES = new Set(['DTSTAMP', 'LAST-MODIFIED', 'CREATED', 'SEQUENCE', 'PRODID', 'X-FNCAL-LAST-COMPLETED']);
 
@@ -365,14 +366,46 @@ function createTaskOutbox(options = {}) {
 
   async function deleteRemote(cfg, entry) {
     try {
-      await caldav.deleteResource(cfg, { url: entry.url });
+      await caldav.deleteResource(cfg, { url: entry.url, ifMatch: entry.baseEtag || undefined });
       return { status: 204 };
     } catch (err) {
       // DELETE is idempotent: a resource already removed by an earlier
       // attempt (whose response was lost) is a successful convergence.
-      if (Number(err && err.status) === 404) return { status: 404, reconciled: true };
+      const statusCode = Number(err && err.status);
+      if (statusCode === 404) return { status: 404, reconciled: true };
+      // Conditional DELETE conflict: reconcile against the server copy and
+      // retry once with its current ETag (or converge on 404).
+      if (statusCode === 412 || statusCode === 409) {
+        const current = await getResource(cfg, entry.url);
+        if (current.status === 404) return { status: 404, reconciled: true };
+        if (current.status === 200) {
+          entry.baseEtag = current.etag || '';
+          try {
+            const result = await caldav.deleteResource(cfg, { url: entry.url, ifMatch: current.etag || undefined });
+            return { status: result.status, reconciled: true };
+          } catch (retryErr) {
+            if (Number(retryErr && retryErr.status) === 404) return { status: 404, reconciled: true };
+            throw retryErr;
+          }
+        }
+      }
       throw err;
     }
+  }
+
+  function outboxErrorMessage(err, entry) {
+    const statusCode = Number(err && err.status);
+    if (statusCode !== 403) return friendlyMessage(err);
+    const calendars = Array.isArray(runtime.calendars) ? runtime.calendars : [];
+    const cal = calendars.find((c) => c && String(c.id) === String(entry.calendarId)) || null;
+    let action = 'edit';
+    if (entry.kind === 'delete') action = 'delete';
+    else if (entry.kind === 'create') action = 'create';
+    else if (entry.kind === 'complete' && /^RRULE:/mi.test(entry.raw || '')) action = 'completeRecurring';
+    return calendarHelpers.calendarWriteErrorMessage(cal, action, {
+      serverDetail: err && err.serverDetail ? err.serverDetail : '',
+      serverVersion: runtime.serverVersion || '',
+    });
   }
 
   async function putWithReconciliation(cfg, entry, raw, rev) {
@@ -505,11 +538,12 @@ function createTaskOutbox(options = {}) {
           }
         } catch (err) {
           const latest = entries.find((e) => e.id === entry.id);
+          const message = outboxErrorMessage(err, latest || entry);
           if (latest) {
             latest.attempts = (Number(latest.attempts) || 0) + 1;
-            latest.lastError = friendlyMessage(err);
+            latest.lastError = message;
           }
-          lastError = friendlyMessage(err);
+          lastError = message;
           writeQueue();
           onChange('failed');
           failed = true;

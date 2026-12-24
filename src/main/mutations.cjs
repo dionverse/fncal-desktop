@@ -15,6 +15,7 @@ const {
 } = require('./ics.cjs');
 const edit = require('./ics-edit.cjs');
 const recurrenceRules = require('../shared/recurrence.js');
+const calendarHelpers = require('../shared/calendar-helpers.js');
 
 const COLOR_VALUES = new Set(Object.values(PALETTE).map((v) => v.toUpperCase()));
 
@@ -191,19 +192,52 @@ function applyTaskProperties(raw, p, now) {
   return { updates, removes };
 }
 
+function calendarForItem(runtime, item) {
+  const calendars = Array.isArray(runtime && runtime.calendars) ? runtime.calendars : [];
+  return calendars.find((c) => c && String(c.id) === String(item.calendarId)) || null;
+}
+
+function assertCalendarAction(runtime, item, action) {
+  const cal = calendarForItem(runtime, item);
+  if (!cal) return null;
+  const reason = calendarHelpers.calendarRestriction(cal, action);
+  if (reason) throw new CalDavError(reason, 'FORBIDDEN', 403);
+  return cal;
+}
+
+function taskRecurrenceSignature(raw) {
+  const parsed = parseICS(raw);
+  const task = (parsed.tasks || [])[0];
+  if (!task) return '';
+  return JSON.stringify({
+    rrule: getValue(task, 'RRULE').trim(),
+    rdate: getValue(task, 'RDATE').trim(),
+    lunar: getValue(task, 'X-FNCAL-LUNAR-RULE').trim(),
+    anchor: getValue(task, 'X-FNCAL-REPEAT-ANCHOR').trim(),
+  });
+}
+
 function findCalendar(runtime, calendarId, component) {
   const calendars = Array.isArray(runtime.calendars) ? runtime.calendars : [];
+  const supportsComponent = (c) => !Array.isArray(c.components) || !c.components.length || c.components.includes(component);
   let cal;
   if (calendarId) {
     cal = calendars.find((c) => String(c.id) === String(calendarId));
     if (!cal) throw invalid('所选列表不存在，请刷新后重试。');
   } else {
-    cal = calendars.find((c) => Array.isArray(c.components) && c.components.includes(component));
+    const candidates = calendars.filter(supportsComponent);
+    cal = candidates.find((c) => calendarHelpers.calendarAccess(c).canCreate);
+    if (!cal && candidates.length) {
+      const reason = calendarHelpers.calendarRestriction(candidates[0], 'create');
+      throw new CalDavError(reason || (component === 'VEVENT' ? '没有可用于新建日程的可写日历。' : '没有可用于新建任务的可写列表。'), 'FORBIDDEN', 403);
+    }
   }
   if (!cal) throw invalid(component === 'VEVENT' ? '没有可用于新建日程的日历。' : '没有可用于新建任务的列表。');
-  if (Array.isArray(cal.components) && cal.components.length && !cal.components.includes(component)) {
+  if (!supportsComponent(cal)) {
     throw invalid(component === 'VEVENT' ? '所选列表不支持日程。' : '所选列表不支持任务。');
   }
+  const createReason = calendarHelpers.calendarRestriction(cal, 'create');
+  if (createReason) throw new CalDavError(createReason, 'FORBIDDEN', 403);
   return cal;
 }
 
@@ -293,6 +327,13 @@ async function putOrDelete(ctx, action) {
       await deleteResource(cfg, { url: action.url, ifMatch: action.ifMatch });
     }
   } catch (err) {
+    if (err && err.status === 403) {
+      const message = calendarHelpers.calendarWriteErrorMessage(action.calendar || null, action.permissionAction || 'edit', {
+        serverDetail: err.serverDetail || '',
+        serverVersion: ctx.runtime && ctx.runtime.serverVersion,
+      });
+      throw new CalDavError(message, 'FORBIDDEN', 403);
+    }
     if (err && (err.status === 412 || err.status === 409)) {
       await ctx.syncNow();
       throw conflictMessage(err);
@@ -324,7 +365,7 @@ async function applyMutation(ctx, input) {
   if (action === 'create') {
     const cal = findCalendar(runtime, input.calendarId, kind === 'task' ? 'VTODO' : 'VEVENT');
     const uuid = crypto.randomUUID();
-    const uid = `${uuid}@fncal-desktop`;
+    const uid = `${uuid}${calendarHelpers.CLIENT_UID_SUFFIX}`;
     const base = cal.url.endsWith('/') ? cal.url : `${cal.url}/`;
     const url = new URL(`${uuid}.ics`, base).toString();
     let raw;
@@ -335,7 +376,7 @@ async function applyMutation(ctx, input) {
         recurrence: p.recurrence, repeatAnchor: p.repeatAnchor, color: p.color, now,
       });
       if (typeof ctx.enqueueTask !== 'function') {
-        const state = await putOrDelete(ctx, { method: 'PUT', url, raw, ifNoneMatch: true });
+        const state = await putOrDelete(ctx, { method: 'PUT', url, raw, ifNoneMatch: true, calendar: cal, permissionAction: 'create' });
         return { ok: true, state, message: '任务已新建' };
       }
       await ctx.enqueueTask({
@@ -345,14 +386,16 @@ async function applyMutation(ctx, input) {
     }
     const p = normalizeEventInput(input, null);
     raw = edit.createEventIcs({ uid, title: p.title, notes: p.notes, location: p.location, allDay: p.allDay, startDate: p.startDate, endDate: p.endDate, startMs: p.startMs, endMs: p.endMs, color: p.color, now });
-    const state = await putOrDelete(ctx, { method: 'PUT', url, raw, ifNoneMatch: true });
+    const state = await putOrDelete(ctx, { method: 'PUT', url, raw, ifNoneMatch: true, calendar: cal, permissionAction: 'create' });
     return { ok: true, state, message: '日程已新建' };
   }
 
   const resource = getResource(runtime, item);
   const rawParsed = resource.parsed;
+  const itemCal = calendarForItem(runtime, item);
 
   if (action === 'update') {
+    assertCalendarAction(runtime, item, 'edit');
     if (kind === 'event') {
       const p = normalizeEventInput(input, item);
       const props = propertySet(p, now);
@@ -368,20 +411,25 @@ async function applyMutation(ctx, input) {
         // The helper rebuilds the complete override with its own LAST-MODIFIED;
         // the master (including its VALARMs and recurrence rule) is untouched.
         const modified = edit.replaceOverride(resource.raw, item.recurrenceIdMs, Boolean(item.allDay), lines);
-        const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw: modified, ifMatch: resource.etag || undefined });
+        const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw: modified, ifMatch: resource.etag || undefined, calendar: itemCal, permissionAction: 'edit' });
         return { ok: true, state, message: '本次日程已修改' };
       }
       const startLines = eventDateTimeLines(p, now);
       const updates = { ...props.updates, DTSTART: startLines[0], DTEND: startLines[1] };
       const raw = edit.setMasterProps(resource.raw, 'VEVENT', updates, props.removes);
-      const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined });
+      const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined, calendar: itemCal, permissionAction: 'edit' });
       return { ok: true, state, message: '日程已修改' };
     }
     const p = normalizeTaskInput(input, item);
     const { updates, removes } = applyTaskProperties(resource.raw, p, now);
     const raw = edit.setMasterProps(resource.raw, 'VTODO', updates, removes);
+    const access = itemCal ? calendarHelpers.calendarAccess(itemCal) : null;
+    if (access && access.canChangeRecurrence === false && taskRecurrenceSignature(resource.raw) !== taskRecurrenceSignature(raw)) {
+      const reason = calendarHelpers.calendarRestriction(itemCal, 'recurrence') || '当前日历不能修改重复规则。';
+      throw new CalDavError(reason, 'FORBIDDEN', 403);
+    }
     if (typeof ctx.enqueueTask !== 'function') {
-      const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined });
+      const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined, calendar: itemCal, permissionAction: 'edit' });
       return { ok: true, state, message: item.recurringInstance ? '重复任务已更新' : '任务已修改' };
     }
     await ctx.enqueueTask({
@@ -391,6 +439,7 @@ async function applyMutation(ctx, input) {
   }
 
   if (action === 'reschedule') {
+    assertCalendarAction(runtime, item, 'edit');
     // Calendar drag-and-drop changes only the date/time. It deliberately does
     // not run normalizeEventInput/normalizeTaskInput: a move must never rewrite
     // an unrelated title, notes, colour or recurrence rule. Both VTODO and
@@ -411,7 +460,7 @@ async function applyMutation(ctx, input) {
       // not change the phase of the recurrence series.
       const raw = edit.setMasterProps(resource.raw, 'VTODO', updates, []);
       if (typeof ctx.enqueueTask !== 'function') {
-        const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined });
+        const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined, calendar: itemCal, permissionAction: 'edit' });
         return { ok: true, state, message: item.recurringInstance ? '本次重复任务已改期' : '任务日期已修改' };
       }
       await ctx.enqueueTask({
@@ -451,7 +500,7 @@ async function applyMutation(ctx, input) {
       message = '日程已改期，正在后台同步';
     }
     if (typeof ctx.enqueueTask !== 'function') {
-      const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined });
+      const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined, calendar: itemCal, permissionAction: 'edit' });
       return { ok: true, state, message: message.replace('，正在后台同步', '') };
     }
     await ctx.enqueueTask({
@@ -463,8 +512,15 @@ async function applyMutation(ctx, input) {
 
   if (action === 'complete') {
     if (kind !== 'task') throw invalid('只有任务可以标记为完成。');
+    assertCalendarAction(runtime, item, 'edit');
     const parsedTask = (rawParsed.tasks || []).find((task) => getValue(task, 'UID') === item.uid) || null;
     if (!parsedTask) throw new CalDavError('无法读取该任务的内容，请刷新后重试。', 'INVALID');
+    const access = itemCal ? calendarHelpers.calendarAccess(itemCal) : null;
+    if (access && access.canChangeRecurrence === false
+      && (taskIsRecurring(parsedTask) || /^X-FNCAL-ARCHIVED-OCCURRENCE:/mi.test(resource.raw))) {
+      const reason = calendarHelpers.calendarRestriction(itemCal, 'completeRecurring') || '当前日历不能完成或恢复重复任务。';
+      throw new CalDavError(reason, 'FORBIDDEN', 403);
+    }
     const stamp = edit.utcStamp(now);
     let raw;
     let message = '任务已完成';
@@ -492,7 +548,7 @@ async function applyMutation(ctx, input) {
       }, []);
     }
     if (typeof ctx.enqueueTask !== 'function') {
-      const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined });
+      const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined, calendar: itemCal, permissionAction: 'edit' });
       return { ok: true, state, message };
     }
     await ctx.enqueueTask({
@@ -502,9 +558,10 @@ async function applyMutation(ctx, input) {
   }
 
   if (action === 'delete') {
+    assertCalendarAction(runtime, item, 'delete');
     if (kind === 'event' && item.recurringInstance) {
       const raw = edit.removeOverride(edit.addExdate(resource.raw, item.recurrenceIdMs, Boolean(item.allDay)), item.recurrenceIdMs, Boolean(item.allDay));
-      const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined });
+      const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined, calendar: itemCal, permissionAction: 'delete' });
       return { ok: true, state, message: '本次日程已删除' };
     }
     if (kind === 'task' && typeof ctx.enqueueTaskDelete === 'function') {
@@ -516,7 +573,7 @@ async function applyMutation(ctx, input) {
       });
       return { ok: true, queued: true, message: item.recurringInstance ? '本次重复任务已删除，正在后台同步' : '任务已删除，正在后台同步' };
     }
-    const state = await putOrDelete(ctx, { method: 'DELETE', url: resource.url, ifMatch: resource.etag || undefined });
+    const state = await putOrDelete(ctx, { method: 'DELETE', url: resource.url, ifMatch: resource.etag || undefined, calendar: itemCal, permissionAction: 'delete' });
     return { ok: true, state, message: item.recurringInstance ? '本次重复任务已删除' : kind === 'event' ? '日程已删除' : '任务已删除' };
   }
 
