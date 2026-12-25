@@ -165,11 +165,14 @@ test('native tray host reports registration, syncs menu state and accepts settin
   assert.match(source, /case|command == "state"/);
   assert.match(source, /command == "state"/);
   assert.match(source, /command == "notify"/);
-  for (const label of ['隐藏到托盘', '显示小部件', '立即刷新', '连接与设置…', '窗口置顶', '开机自动启动', '打开 FnCal 网页', '退出 FnCal Desktop']) {
+  for (const label of ['隐藏到托盘', '显示小部件', '立即刷新', '连接与设置…', '窗口置顶', '锁定位置', '开机自动启动', '打开 FnCal 网页', '退出 FnCal Desktop']) {
     assert.ok(source.includes(label), `native tray menu must include ${label}`);
   }
   assert.match(source, /NIF_INFO/);
   assert.match(source, /ShowBalloon/);
+  assert.match(source, /locked = value == "1"/);
+  assert.match(source, /lockItem\.Checked = locked/);
+  assert.match(source, /lockItem = AddItem\("锁定位置", \(sender, eventArgs\) => Emit\("lock"\)\)/);
 });
 
 test('native tray host declares PerMonitorV2 DPI awareness and scales its context menu per monitor', () => {
@@ -182,6 +185,8 @@ test('native tray host declares PerMonitorV2 DPI awareness and scales its contex
   assert.match(source, /ResetScaling/);
   assert.match(source, /DpiAwareMenuRenderer/);
   assert.match(source, /OnRenderItemCheck/);
+  assert.match(source, /13f \* scale/);
+  assert.doesNotMatch(source, /21f \* scale/);
   const build = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'build-portable.cjs'), 'utf8');
   assert.match(build, /tray-host\.manifest/);
 });
@@ -196,6 +201,7 @@ test('main process only hides the window once the tray icon is really registered
   assert.match(main, /case 'settings': openSettingsFromTray\(\);/);
   assert.match(main, /case 'refresh': refreshFromTray\(\);/);
   assert.match(main, /case 'pin': if \(config\) setPinned\(!config\.pinned\);/);
+  assert.match(main, /case 'lock': if \(config\) setLocked\(!config\.locked\);/);
   assert.match(main, /case 'startup': if \(config\) setLaunchAtStartup\(!config\.launchAtStartup\);/);
   assert.match(main, /case 'web': openFncalWebFromTray\(\);/);
   assert.match(main, /if \(!ensureTray\(\)\) \{\s*notifyRendererToast/);

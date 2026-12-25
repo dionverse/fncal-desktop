@@ -57,6 +57,7 @@ internal static class TrayHost
     private static ToolStripMenuItem refreshItem;
     private static ToolStripMenuItem settingsItem;
     private static ToolStripMenuItem pinItem;
+    private static ToolStripMenuItem lockItem;
     private static ToolStripMenuItem startupItem;
     private static ToolStripMenuItem webItem;
     private static ToolStripMenuItem quitItem;
@@ -146,7 +147,7 @@ internal static class TrayHost
         {
             if (e.Item == null || e.Graphics == null) return;
             float scale = Math.Max(1, menuDpi) / 96f;
-            int boxSize = Math.Max(13, (int)Math.Round(21f * scale, MidpointRounding.AwayFromZero));
+            int boxSize = Math.Max(10, (int)Math.Round(13f * scale, MidpointRounding.AwayFromZero));
             int x = e.ImageRectangle.X + (e.ImageRectangle.Width - boxSize) / 2;
             int y = (e.Item.Bounds.Height - boxSize) / 2;
             Rectangle box = new Rectangle(x, y, boxSize, boxSize);
@@ -165,7 +166,7 @@ internal static class TrayHost
             }
             SmoothingMode oldSmoothing = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            float penWidth = Math.Max(2f, (float)Math.Round(2f * scale));
+            float penWidth = Math.Max(1.4f, (float)Math.Round(1.6f * scale, 1));
             using (Pen checkPen = new Pen(Color.Black, penWidth))
             {
                 checkPen.StartCap = LineCap.Round;
@@ -321,6 +322,7 @@ internal static class TrayHost
     {
         bool visible = true;
         bool pinned = false;
+        bool locked = false;
         bool startup = false;
         bool configured = true;
         bool web = true;
@@ -332,6 +334,7 @@ internal static class TrayHost
             string value = token.Substring(eq + 1);
             if (key == "visible") visible = value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase);
             else if (key == "pinned") pinned = value == "1";
+            else if (key == "locked") locked = value == "1";
             else if (key == "startup") startup = value == "1";
             else if (key == "configured") configured = value == "1";
             else if (key == "web") web = value == "1";
@@ -343,6 +346,7 @@ internal static class TrayHost
         if (refreshItem != null) refreshItem.Enabled = true;
         if (settingsItem != null) settingsItem.Enabled = true;
         if (pinItem != null) { pinItem.Checked = pinned; pinItem.Enabled = configured; }
+        if (lockItem != null) { lockItem.Checked = locked; lockItem.Enabled = true; }
         if (startupItem != null) { startupItem.Checked = startup; startupItem.Enabled = configured; }
         if (webItem != null) webItem.Enabled = web;
     }
@@ -561,6 +565,7 @@ internal static class TrayHost
         menu.Items.Add(new ToolStripSeparator());
         settingsItem = AddItem("连接与设置…", (sender, eventArgs) => Emit("settings"));
         pinItem = AddItem("窗口置顶", (sender, eventArgs) => Emit("pin"));
+        lockItem = AddItem("锁定位置", (sender, eventArgs) => Emit("lock"));
         startupItem = AddItem("开机自动启动", (sender, eventArgs) => Emit("startup"));
         webItem = AddItem("打开 FnCal 网页", (sender, eventArgs) => Emit("web"));
         menu.Items.Add(new ToolStripSeparator());

@@ -170,7 +170,7 @@ test('calendarWriteErrorMessage reports FnCal version, server detail and permiss
   assert.doesNotMatch(calendarWriteErrorMessage(shared, 'delete'), /可能是只读日历/);
 });
 
-test('v0.7.4 release keeps version, shared-calendar UI, security warnings and incremental sync wired together', () => {
+test('v0.7.5 release keeps version, shared-calendar UI, security warnings and incremental sync wired together', () => {
   const root = path.resolve(__dirname, '..');
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const main = fs.readFileSync(path.join(root, 'src', 'main', 'main.cjs'), 'utf8');
@@ -178,9 +178,9 @@ test('v0.7.4 release keeps version, shared-calendar UI, security warnings and in
   const css = fs.readFileSync(path.join(root, 'src', 'renderer', 'styles.css'), 'utf8');
   const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
 
-  assert.equal(pkg.version, '0.7.4');
-  assert.match(readme, /当前版本 \*\*0\.7\.4\*\*/);
-  assert.match(readme, /version-0\.7\.4-/);
+  assert.equal(pkg.version, '0.7.5');
+  assert.match(readme, /当前版本 \*\*0\.7\.5\*\*/);
+  assert.match(readme, /version-0\.7\.5-/);
   assert.match(readme, /1\.0\.25 或以上/);
   assert.match(readme, /1\.0\.27/);
   assert.match(readme, /@fncal-desktop/);

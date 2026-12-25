@@ -113,6 +113,24 @@ test('v0.7 compact skin keeps calendar and task type small enough for a desktop 
   assert.match(paper, /\.more-wrap\s*\{[^}]*-webkit-app-region:\s*no-drag;/);
   assert.match(paper, /\.more-menu\s*\{[^}]*-webkit-app-region:\s*no-drag;/);
   assert.match(paper, /\.more-item\s*\{[^}]*-webkit-app-region:\s*no-drag;/);
+  // Desktop lock: menu toggle + global shortcut, disables window drag/resize.
+  assert.match(html, /id="lock-btn"/);
+  assert.match(html, /id="lock-shortcut"/);
+  assert.match(app, /api\.setLocked\(nextValue\)/);
+  assert.match(app, /document\.documentElement\.dataset\.locked = locked \? 'true' : 'false'/);
+  assert.match(paper, /html\[data-locked="true"\] \.titlebar,\s*html\[data-more-open="true"\] \.titlebar\s*\{\s*-webkit-app-region:\s*no-drag;/);
+  assert.match(app, /window\.addEventListener\('blur', \(\) => \{ closeMoreMenu\(false\); \}\)/);
+  assert.match(app, /els\.moreBtn\.addEventListener\('contextmenu'/);
+  assert.match(app, /document\.addEventListener\('contextmenu', \(event\) => \{/);
+  assert.match(paper, /html\[data-locked="true"\] \.resize-handles\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(main, /globalShortcut\.register\(candidate\.accelerator/);
+  assert.match(main, /ipcMain\.handle\('window:setLocked'/);
+  assert.match(main, /isWindowLocked\(\)/);
+  // Task pills carry a small service-style circle instead of sharing the event rail.
+  assert.match(paper, /\.chip--task \.task-box\s*\{[^}]*flex:\s*0 0 11px;[^}]*width:\s*11px;[^}]*height:\s*11px;[^}]*border:\s*1\.5px solid var\(--accent\) !important;[^}]*border-radius:\s*50%;/s);
+  assert.match(paper, /\.chip--task\.chip--done \.task-box svg\s*\{[^}]*display:\s*block;[^}]*width:\s*6px;[^}]*height:\s*6px;/s);
+  // Clicking anywhere in a date cell selects that date, not only the number.
+  assert.match(app, /const cell = event\.target\.closest\('\.day'\);\s*const date = cell \? parseDateKey\(cell\.dataset\.date\) : null;\s*if \(date\) selectDate\(date\);/);
   // Day pane toggle: default hidden, settings checkbox persists showAgenda,
   // and clicking a date opens an on-demand popover when the pane is hidden.
   assert.match(app, /root\.dataset\.showAgenda = appearance\.showAgenda === true \? 'true' : 'false'/);

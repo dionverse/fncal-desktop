@@ -386,8 +386,14 @@ async function applyMutation(ctx, input) {
     }
     const p = normalizeEventInput(input, null);
     raw = edit.createEventIcs({ uid, title: p.title, notes: p.notes, location: p.location, allDay: p.allDay, startDate: p.startDate, endDate: p.endDate, startMs: p.startMs, endMs: p.endMs, color: p.color, now });
-    const state = await putOrDelete(ctx, { method: 'PUT', url, raw, ifNoneMatch: true, calendar: cal, permissionAction: 'create' });
-    return { ok: true, state, message: '日程已新建' };
+    if (typeof ctx.enqueueTask !== 'function') {
+      const state = await putOrDelete(ctx, { method: 'PUT', url, raw, ifNoneMatch: true, calendar: cal, permissionAction: 'create' });
+      return { ok: true, state, message: '日程已新建' };
+    }
+    await ctx.enqueueTask({
+      kind: 'create', component: 'VEVENT', url, href: new URL(url).pathname, calendarId: String(cal.id), uid, raw,
+    });
+    return { ok: true, queued: true, message: '日程已新建，正在后台同步' };
   }
 
   const resource = getResource(runtime, item);
@@ -561,17 +567,23 @@ async function applyMutation(ctx, input) {
     assertCalendarAction(runtime, item, 'delete');
     if (kind === 'event' && item.recurringInstance) {
       const raw = edit.removeOverride(edit.addExdate(resource.raw, item.recurrenceIdMs, Boolean(item.allDay)), item.recurrenceIdMs, Boolean(item.allDay));
+      if (typeof ctx.enqueueTask === 'function') {
+        await ctx.enqueueTask({
+          kind: 'update', component: 'VEVENT', url: resource.url, href: resource.href,
+          calendarId: String(item.calendarId), uid: item.uid, raw,
+        });
+        return { ok: true, queued: true, message: '本次日程已删除，正在后台同步' };
+      }
       const state = await putOrDelete(ctx, { method: 'PUT', url: resource.url, raw, ifMatch: resource.etag || undefined, calendar: itemCal, permissionAction: 'delete' });
       return { ok: true, state, message: '本次日程已删除' };
     }
-    if (kind === 'task' && typeof ctx.enqueueTaskDelete === 'function') {
-      // Task deletion is local-first. Events retain their existing single
-      // DELETE path below (including EXDATE handling for recurring events).
+    if (typeof ctx.enqueueTaskDelete === 'function') {
+      const component = kind === 'event' ? 'VEVENT' : 'VTODO';
       await ctx.enqueueTaskDelete({
-        kind: 'delete', url: resource.url, href: resource.href || item.href,
+        kind: 'delete', component, url: resource.url, href: resource.href || item.href,
         calendarId: String(item.calendarId), uid: item.uid, raw: '',
       });
-      return { ok: true, queued: true, message: item.recurringInstance ? '本次重复任务已删除，正在后台同步' : '任务已删除，正在后台同步' };
+      return { ok: true, queued: true, message: kind === 'event' ? '日程已删除，正在后台同步' : (item.recurringInstance ? '本次重复任务已删除，正在后台同步' : '任务已删除，正在后台同步') };
     }
     const state = await putOrDelete(ctx, { method: 'DELETE', url: resource.url, ifMatch: resource.etag || undefined, calendar: itemCal, permissionAction: 'delete' });
     return { ok: true, state, message: item.recurringInstance ? '本次重复任务已删除' : kind === 'event' ? '日程已删除' : '任务已删除' };

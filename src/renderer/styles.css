@@ -2134,6 +2134,27 @@ html[data-theme="dark"] .month-nav .today-btn:hover {
   background: var(--accent-strong);
 }
 .more-item[disabled] { opacity: 0.45; cursor: default; }
+.more-kbd {
+  margin-left: auto;
+  padding: 1px 5px;
+  border: 1px solid var(--cal-control-border);
+  border-radius: 4px;
+  color: var(--cal-label);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 15px;
+  letter-spacing: 0;
+}
+.more-item.is-active .more-kbd {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--cal-control-border));
+  color: var(--accent-strong);
+}
+#lock-btn.is-active::after { display: none; }
+.chrome-btn--more.is-locked { color: var(--accent-strong); }
+html[data-locked="true"] .titlebar,
+html[data-more-open="true"] .titlebar { -webkit-app-region: no-drag; cursor: default; }
+html[data-locked="true"] .resize-handles { display: none; }
 
 /* Workspace: month sheet + persistent day list. */
 .workspace {
@@ -2218,6 +2239,7 @@ html[data-show-week="false"] .grid { grid-template-columns: repeat(7, minmax(0, 
   border-radius: 0;
   background: transparent;
   color: var(--cal-ink);
+  cursor: pointer;
   transition: background-color 0.12s ease;
 }
 /* Crisp grid lines separate adjacent dates without painting an opaque cell
@@ -2358,6 +2380,8 @@ html[data-theme="dark"] .day-head .week-num { background: transparent; color: va
 .chip--task,
 .chip--task:hover {
   border: 0;
+  padding: 0 5px 0 3px;
+  column-gap: 4px;
   background: var(--task-bg);
   color: var(--task-fg);
   font-weight: 500;
@@ -2365,19 +2389,28 @@ html[data-theme="dark"] .day-head .week-num { background: transparent; color: va
 }
 .chip--task:hover { box-shadow: 0 1px 4px rgb(var(--shadow-rgb) / 0.12); }
 .chip--task .task-box {
-  display: block;
-  flex: 0 0 7px;
-  width: 7px;
-  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 11px;
+  width: 11px;
+  height: 11px;
   min-height: 0;
   margin: 0;
   padding: 0;
-  border: 0 !important;
-  border-radius: 0;
-  background: linear-gradient(90deg, var(--accent) 0 3px, transparent 3px) !important;
+  border: 1.5px solid var(--accent) !important;
+  border-radius: 50%;
+  background: transparent !important;
+  box-sizing: border-box;
   opacity: 0.96;
 }
 .chip--task .task-box svg { display: none; }
+.chip--task.chip--done .task-box {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  opacity: 0.82;
+}
+.chip--task.chip--done .task-box svg { display: block; width: 6px; height: 6px; }
 .chip--event,
 .chip--event:hover {
   border: 0;
@@ -2404,7 +2437,7 @@ html[data-theme="dark"] .day-head .week-num { background: transparent; color: va
   filter: none;
 }
 .chip--task.chip--done:hover { opacity: 0.85; }
-.chip--task.chip--done .task-box { opacity: 0.96; }
+.chip--task.chip--done .task-box { opacity: 0.82; }
 .chip--task.chip--done .chip-title { text-decoration: line-through; text-decoration-thickness: 1px; }
 .day--outside .chip:not(.chip--done),
 .day--outside .chip:not(.chip--done):hover { opacity: 1; }

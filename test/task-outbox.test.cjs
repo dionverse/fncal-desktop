@@ -667,9 +667,110 @@ function localFirstContext(s, runtime, queue) {
     runtime,
     clientConfig: () => s.cfg,
     enqueueTask: (change) => queue.enqueue(change),
-    async syncNow() { throw new Error('reschedule must not perform a synchronous full refresh'); },
+    enqueueTaskDelete: (change) => queue.enqueueDelete(change),
+    async syncNow() { throw new Error('local-first mutation must not perform a synchronous full refresh'); },
   };
 }
+
+test('new event is created locally first, expanded immediately, then uploaded through the outbox', async (t) => {
+  const s = await makeCalDav(t);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fncal-outbox-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'outbox.json');
+  const runtime = runtimeFor();
+  const calendar = { id: 'events', displayName: '日程', url: `${s.base}cal/events/`, components: ['VEVENT'], color: '#3171e0' };
+  runtime.calendars.push(calendar);
+  runtime.range = { startMs: new Date(2026, 11, 1).getTime(), endMs: new Date(2027, 0, 15).getTime() };
+  const queue = outboxFor(t, s, runtime, file);
+  const result = await applyMutation(localFirstContext(s, runtime, queue), {
+    action: 'create', kind: 'event', calendarId: 'events', title: '本地新建日程',
+    allDay: true, startDate: '2026-12-24', endDate: '2026-12-24',
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.queued, true);
+  assert.equal(result.message, '日程已新建，正在后台同步');
+  assert.equal(s.requests.length, 0, 'create returns before any network I/O');
+  assert.equal(queue.size, 1);
+  assert.equal(queue.status().entries[0].component, 'VEVENT');
+  assert.equal(queue.status().entries[0].kind, 'create');
+  assert.equal(runtime.resources.length, 1);
+  assert.equal(runtime.items.length, 1, 'new event is visible in the current range immediately');
+  assert.equal(runtime.items[0].kind, 'event');
+  assert.equal(runtime.items[0].title, '本地新建日程');
+  assert.equal(runtime.items[0].startDate, '2026-12-24');
+  const disk = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(disk.entries[0].component, 'VEVENT');
+  assert.match(disk.entries[0].raw, /BEGIN:VEVENT/);
+  assert.equal(await queue.flush(), true);
+  assert.equal(queue.size, 0);
+  assert.deepEqual(s.requests.map((r) => r.method), ['PUT']);
+  assert.equal(s.requests[0].headers['if-none-match'], '*');
+  assert.equal(s.store.size, 1);
+  assert.equal(runtime.items.length, 1);
+  assert.equal(runtime.resources[0].etag, '"etag-1"');
+});
+
+test('deleting an event removes it locally first, keeps a tombstone offline and deletes the same URL', async (t) => {
+  const s = await makeCalDav(t);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fncal-outbox-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'outbox.json');
+  const runtime = runtimeFor();
+  const uid = 'event-delete-local@fncal-desktop';
+  const seeded = await seedExistingEvent(s, runtime, uid, eventRaw({ uid, summary: '本地立即删除日程' }));
+  const queue = outboxFor(t, s, runtime, file);
+  const result = await applyMutation(localFirstContext(s, runtime, queue), {
+    action: 'delete', kind: 'event', itemId: runtime.items[0].id,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.queued, true);
+  assert.equal(result.message, '日程已删除，正在后台同步');
+  assert.equal(s.requests.length, 0, 'delete returns before any network I/O');
+  assert.equal(queue.size, 1);
+  assert.equal(queue.status().entries[0].component, 'VEVENT');
+  assert.equal(queue.status().entries[0].kind, 'delete');
+  assert.equal(runtime.resources.length, 0, 'event resource disappears locally immediately');
+  assert.equal(runtime.items.length, 0, 'expanded events disappear locally immediately');
+  const disk = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(disk.entries[0].component, 'VEVENT');
+  assert.equal(disk.entries[0].kind, 'delete');
+  assert.equal(disk.entries[0].raw, '');
+  assert.equal(await queue.flush(), true);
+  assert.equal(queue.size, 0);
+  assert.deepEqual(s.requests.map((r) => r.method), ['DELETE']);
+  assert.equal(s.requests[0].url, seeded.href);
+  assert.equal(s.requests[0].headers['if-match'], '"seed-1"');
+  assert.equal(s.store.size, 0);
+});
+
+test('deleting one occurrence of a recurring event is queued locally as an EXDATE update', async (t) => {
+  const s = await makeCalDav(t);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fncal-outbox-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runtime = runtimeFor();
+  const uid = 'event-weekly-delete@fncal-desktop';
+  const raw = eventRaw({ uid, summary: '每周例会', extra: ['RRULE:FREQ=WEEKLY;BYDAY=TU'] });
+  const seeded = await seedExistingEvent(s, runtime, uid, raw);
+  const first = runtime.items.slice().sort((a, b) => a.startMs - b.startMs)[0];
+  const beforeCount = runtime.items.length;
+  const queue = outboxFor(t, s, runtime, path.join(dir, 'outbox.json'));
+  const result = await applyMutation(localFirstContext(s, runtime, queue), {
+    action: 'delete', kind: 'event', itemId: first.id,
+  });
+  assert.equal(result.queued, true);
+  assert.equal(result.message, '本次日程已删除，正在后台同步');
+  assert.equal(s.requests.length, 0);
+  assert.equal(queue.size, 1);
+  assert.equal(queue.status().entries[0].component, 'VEVENT');
+  assert.equal(queue.status().entries[0].kind, 'update');
+  assert.match(queue._internal.entries[0].raw, /EXDATE/);
+  assert.equal(runtime.items.length, beforeCount - 1, 'only that occurrence disappears locally');
+  assert.equal(await queue.flush(), true);
+  assert.deepEqual(s.requests.map((r) => r.method), ['PUT']);
+  assert.equal(s.requests[0].headers['if-match'], '"seed-1"');
+  assert.match(s.store.get(seeded.href).raw, /EXDATE/);
+  assert.equal(runtime.items.length, beforeCount - 1);
+});
 
 test('dragging a timed event paints locally first, then writes one conditional VEVENT update', async (t) => {
   const s = await makeCalDav(t);

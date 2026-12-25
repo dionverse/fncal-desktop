@@ -338,28 +338,40 @@ test('deletes a task with DELETE and If-Match, and rejects a missing type match'
   assert.equal(h.store.has('/cal/tasks/existing.ics'), false);
 });
 
-test('task delete uses the local-first outbox when available while events keep synchronous DELETE', async (t) => {
+test('create and delete events use the local-first outbox when available', async (t) => {
   const h = await makeHarness(t);
+  const created = [];
+  const ctx = h.makeContext();
+  ctx.enqueueTask = async (change) => { created.push(change); return { queued: true }; };
+  const createResult = await applyMutation(ctx, {
+    action: 'create', kind: 'event', calendarId: 'events', title: '离线日程',
+    allDay: true, startDate: '2026-12-24', endDate: '2026-12-24',
+  });
+  assert.equal(createResult.ok, true);
+  assert.equal(createResult.queued, true);
+  assert.equal(createResult.message, '日程已新建，正在后台同步');
+  assert.equal(created.length, 1);
+  assert.equal(created[0].kind, 'create');
+  assert.equal(created[0].component, 'VEVENT');
+  assert.equal(created[0].calendarId, 'events');
+  assert.match(created[0].url, new RegExp(`^${h.base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}cal/events/[0-9a-f-]{36}\\.ics$`));
+  assert.equal(created[0].href, new URL(created[0].url).pathname);
+  assert.match(created[0].uid, /@fncal-desktop$/);
+  assert.match(created[0].raw, /BEGIN:VEVENT/);
+  assert.equal(h.requests.length, 0, 'no PUT blocks creating an event');
+
   const f = taskFixture(h.base);
   h.store.set('/cal/tasks/existing.ics', { raw: f.raw, etag: '"seed"' });
-  const ctx = h.makeContext([f.item], [f.resource]);
-  const queued = [];
-  ctx.enqueueTaskDelete = async (change) => { queued.push(change); return { queued: true, deleted: true }; };
-  const result = await applyMutation(ctx, { action: 'delete', kind: 'task', itemId: 'task-1' });
-  assert.equal(result.ok, true);
-  assert.equal(result.queued, true);
-  assert.equal(result.message, '任务已删除，正在后台同步');
-  assert.equal(queued.length, 1);
-  assert.equal(queued[0].kind, 'delete');
-  assert.equal(queued[0].uid, 'task-1');
-  assert.equal(queued[0].calendarId, 'tasks');
-  assert.equal(queued[0].url, `${h.base}cal/tasks/existing.ics`);
-  assert.equal(queued[0].raw, '');
-  assert.equal(h.requests.length, 0, 'no DELETE request blocks the click');
-  assert.equal(h.store.has('/cal/tasks/existing.ics'), true);
-  assert.equal(ctx.syncs, 0);
+  ctx.runtime.items = [f.item];
+  ctx.runtime.resources = [f.resource];
+  const deleted = [];
+  ctx.enqueueTaskDelete = async (change) => { deleted.push(change); return { queued: true, deleted: true }; };
+  const taskResult = await applyMutation(ctx, { action: 'delete', kind: 'task', itemId: 'task-1' });
+  assert.equal(taskResult.message, '任务已删除，正在后台同步');
+  assert.equal(deleted.length, 1);
+  assert.equal(deleted[0].component, 'VTODO');
+  assert.equal(deleted[0].url, `${h.base}cal/tasks/existing.ics`);
 
-  // An event with the same callback present must not enter the task outbox.
   const eventRaw = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//FnCal//CN',
     'BEGIN:VEVENT', 'UID:event-1', 'DTSTAMP:20261201T010203Z',
@@ -372,10 +384,17 @@ test('task delete uses the local-first outbox when available while events keep s
     url: `${h.base}cal/events/event-1.ics`, href: '/cal/events/event-1.ics', calendarId: 'events', component: 'VEVENT', raw: eventRaw, etag: '"ev-1"',
   });
   const eventResult = await applyMutation(ctx, { action: 'delete', kind: 'event', itemId: 'event-1' });
-  assert.equal(eventResult.message, '日程已删除');
-  assert.equal(queued.length, 1);
-  assert.equal(h.requests.filter((r) => r.method === 'DELETE').length, 1);
-  assert.equal(h.store.has('/cal/events/event-1.ics'), false);
+  assert.equal(eventResult.message, '日程已删除，正在后台同步');
+  assert.equal(eventResult.queued, true);
+  assert.equal(deleted.length, 2);
+  assert.equal(deleted[1].kind, 'delete');
+  assert.equal(deleted[1].component, 'VEVENT');
+  assert.equal(deleted[1].uid, 'event-1');
+  assert.equal(deleted[1].calendarId, 'events');
+  assert.equal(deleted[1].url, `${h.base}cal/events/event-1.ics`);
+  assert.equal(deleted[1].raw, '');
+  assert.equal(h.requests.length, 0, 'no DELETE blocks removing an event');
+  assert.equal(h.store.has('/cal/events/event-1.ics'), true);
 });
 
 function recurringTaskFixture(base, { uid = 'repeat-1', rrule = 'FREQ=DAILY' } = {}) {

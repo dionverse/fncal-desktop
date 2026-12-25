@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('fncalAPI', {
   testConnection: (input) => ipcRenderer.invoke('config:test', input),
   saveConfig: (input) => ipcRenderer.invoke('config:save', input),
   setPinned: (value) => ipcRenderer.invoke('window:setPinned', Boolean(value)),
+  setLocked: (value) => ipcRenderer.invoke('window:setLocked', Boolean(value)),
   setLaunchAtStartup: (value) => ipcRenderer.invoke('window:setLaunchAtStartup', Boolean(value)),
   setAppearance: (input) => ipcRenderer.invoke('appearance:set', input),
   setPreferences: (input) => ipcRenderer.invoke('preferences:set', input),

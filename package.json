@@ -1,6 +1,6 @@
 {
   "name": "fncal-desktop-widget",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "private": true,
   "description": "FnCal Desktop — 一个轻量、常驻桌面并可管理日程与任务的 FnCal CalDAV 月历小组件",
   "main": "src/main/main.cjs",

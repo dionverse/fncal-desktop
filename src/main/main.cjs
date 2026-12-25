@@ -2,7 +2,7 @@
 
 const {
   app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen,
-  safeStorage, shell, nativeTheme, session,
+  safeStorage, shell, nativeTheme, session, globalShortcut,
 } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -119,8 +119,14 @@ let trayPromotionTimer = null;
 let trayPromotionAttempts = 0;
 let trayHintShown = false;
 let manualResize = null;
+let lockedBounds = null;
+let lockShortcutLabel = 'Ctrl+Alt+L';
 let passwordReentryRequired = false;
 const RESIZE_DIRECTIONS = new Set(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']);
+const LOCK_SHORTCUT_CANDIDATES = [
+  { accelerator: 'CommandOrControl+Alt+L', label: 'Ctrl+Alt+L' },
+  { accelerator: 'CommandOrControl+Alt+Shift+L', label: 'Ctrl+Alt+Shift+L' },
+];
 
 const runtime = {
   calendars: [],
@@ -219,6 +225,7 @@ function loadConfig() {
     passwordEnc,
     allowInsecure: Boolean(src.allowInsecure),
     pinned: Boolean(src.pinned),
+    locked: Boolean(src.locked),
     weekStart: prefs.weekStart,
     launchAtStartup: prefs.launchAtStartup,
     window: src.window && typeof src.window === 'object' ? src.window : null,
@@ -299,7 +306,7 @@ function setupTaskOutbox() {
     clientConfig: () => clientConfig(config),
     persistCache,
     onChange: (event) => {
-      if (['queued', 'reverted', 'synced', 'failed', 'idle'].includes(event)) emitState();
+      if (['queued', 'reverted', 'syncing', 'synced', 'failed', 'idle'].includes(event)) emitState();
     },
     // A completed recurring task (or a restored archive) is rewritten on the
     // server: it archives the finished occurrence and advances the master.
@@ -340,10 +347,13 @@ function publicState() {
       hasPassword: true,
       allowInsecure: config.allowInsecure,
       pinned: config.pinned,
+      locked: config.locked,
       weekStart: config.weekStart,
       launchAtStartup: config.launchAtStartup,
       appearance: { ...config.appearance },
     } : null,
+    locked: Boolean(config && config.locked),
+    lockShortcut: lockShortcutLabel,
     connection: config ? {
       serverUrl: config.serverUrl,
       username: config.username,
@@ -558,6 +568,7 @@ function validateConfigInput(input, existing) {
     username,
     allowInsecure: Boolean(input.allowInsecure),
     pinned: existing ? Boolean(existing.pinned) : DEFAULT_CONFIG.pinned,
+    locked: existing ? Boolean(existing.locked) : false,
     weekStart: prefs.weekStart,
     launchAtStartup: prefs.launchAtStartup,
     window: existing && existing.window ? existing.window : pendingBounds || null,
@@ -665,6 +676,7 @@ function sameBounds(a, b) {
 
 function persistGeometry(bounds, dockAnchor) {
   pendingBounds = { ...bounds };
+  if (config && config.locked) lockedBounds = { ...bounds };
   if (!config) return;
   config.window = { ...bounds };
   config.dock = dockAnchor ? windowDock.normalizeAnchor(dockAnchor) : null;
@@ -681,8 +693,46 @@ function setBoundsForDock(bounds) {
   }
 }
 
+function isWindowLocked() {
+  return Boolean(config && config.locked);
+}
+
+function applyWindowLockState() {
+  const locked = isWindowLocked();
+  if (!win || win.isDestroyed()) return;
+  try { win.setMovable(!locked); } catch { /* platform may not support it */ }
+  try { win.setResizable(!locked); } catch { /* platform may not support it */ }
+  lockedBounds = locked ? { ...win.getBounds() } : null;
+}
+
+function restoreLockedBounds() {
+  if (!win || win.isDestroyed() || !lockedBounds) return;
+  if (sameBounds(win.getBounds(), lockedBounds)) return;
+  applyingDockBounds = true;
+  try {
+    win.setBounds(lockedBounds, false);
+  } finally {
+    setTimeout(() => { applyingDockBounds = false; }, 80).unref();
+  }
+}
+
+function registerLockShortcut() {
+  try { globalShortcut.unregisterAll(); } catch { /* ignore */ }
+  for (const candidate of LOCK_SHORTCUT_CANDIDATES) {
+    try {
+      if (globalShortcut.register(candidate.accelerator, () => {
+        if (config) setLocked(!config.locked);
+      })) {
+        lockShortcutLabel = candidate.label;
+        break;
+      }
+    } catch { /* try the next accelerator */ }
+  }
+}
+
 function snapWindowToNearestEdge() {
   if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized() || manualResize || applyingDockBounds) return;
+  if (isWindowLocked()) return;
   const current = win.getBounds();
   const display = screen.getDisplayMatching(current);
   const prefer = config && config.dock ? config.dock : {};
@@ -780,6 +830,7 @@ function createWindow() {
   applyingDockBounds = true;
   try { win.setBounds(initialBounds, false); } catch { /* ignore */ }
   setTimeout(() => { applyingDockBounds = false; }, 80).unref();
+  applyWindowLockState();
   win.loadFile(RENDERER_HTML);
 
   win.once('ready-to-show', () => {
@@ -798,6 +849,7 @@ function createWindow() {
 
   const rememberBounds = () => {
     if (!win || win.isDestroyed() || win.isMinimized() || !win.isVisible() || manualResize || applyingDockBounds) return;
+    if (isWindowLocked()) { restoreLockedBounds(); return; }
     const bounds = win.getBounds();
     pendingBounds = { ...bounds };
     if (config) { config.window = { ...bounds }; persistConfig(); }
@@ -815,15 +867,20 @@ function createWindow() {
   };
   win.on('move', () => {
     if (applyingDockBounds || manualResize) return;
+    if (isWindowLocked()) { restoreLockedBounds(); return; }
     scheduleDockCheck();
     scheduleRememberBounds();
   });
   win.on('moved', () => {
     if (applyingDockBounds || manualResize) return;
+    if (isWindowLocked()) { restoreLockedBounds(); return; }
     snapWindowToNearestEdge();
     scheduleRememberBounds();
   });
-  win.on('resize', scheduleRememberBounds);
+  win.on('resize', () => {
+    if (isWindowLocked()) { restoreLockedBounds(); return; }
+    scheduleRememberBounds();
+  });
 
   if (process.env.FNCAL_WIDGET_CAPTURE) scheduleCaptureHook();
 }
@@ -937,17 +994,19 @@ function openFncalWebFromTray() {
 function rebuildTrayMenu() {
   const visible = Boolean(win && !win.isDestroyed() && win.isVisible());
   const pinned = Boolean(config && config.pinned);
+  const locked = Boolean(config && config.locked);
   const startup = Boolean(config && config.launchAtStartup);
   const configured = Boolean(config);
   // Keep the native helper menu in sync (labels + check marks) even when the
   // Electron fallback tray is not in use.
-  sendNativeTrayCommand(`state visible=${visible ? 1 : 0} pinned=${pinned ? 1 : 0} startup=${startup ? 1 : 0} configured=${configured ? 1 : 0} web=${config && config.serverUrl ? 1 : 0}`);
+  sendNativeTrayCommand(`state visible=${visible ? 1 : 0} pinned=${pinned ? 1 : 0} locked=${locked ? 1 : 0} startup=${startup ? 1 : 0} configured=${configured ? 1 : 0} web=${config && config.serverUrl ? 1 : 0}`);
   if (!tray || tray.isDestroyed()) return;
   const template = [
     { label: visible ? '隐藏到托盘' : '显示小部件', click: () => (visible ? hideToTray() : showWindow()) },
     { label: '立即刷新', click: () => refreshFromTray() },
     { type: 'separator' },
     { label: '窗口置顶', type: 'checkbox', checked: pinned, enabled: configured, click: (item) => { setPinned(item.checked); } },
+    { label: `锁定位置（${lockShortcutLabel}）`, type: 'checkbox', checked: locked, click: (item) => { setLocked(item.checked); } },
     { label: '开机自动启动', type: 'checkbox', checked: startup, enabled: configured, click: (item) => { setLaunchAtStartup(item.checked); } },
     { type: 'separator' },
     { label: '连接与设置…', click: () => openSettingsFromTray() },
@@ -1021,6 +1080,7 @@ function handleNativeTrayCommand(command) {
     case 'settings': openSettingsFromTray(); break;
     case 'refresh': refreshFromTray(); break;
     case 'pin': if (config) setPinned(!config.pinned); break;
+    case 'lock': if (config) setLocked(!config.locked); break;
     case 'startup': if (config) setLaunchAtStartup(!config.launchAtStartup); break;
     case 'web': openFncalWebFromTray(); break;
     case 'quit': quitFromTray(); break;
@@ -1215,7 +1275,7 @@ function refreshTraySoon() {
 // edge, which is outside the card. Starting the drag from the renderer's
 // visible border lets the cursor and the resize action agree on that border.
 function beginManualResize(direction) {
-  if (!win || win.isDestroyed() || manualResize) return false;
+  if (!win || win.isDestroyed() || manualResize || isWindowLocked()) return false;
   if (!RESIZE_DIRECTIONS.has(direction)) return false;
   manualResize = {
     direction,
@@ -1227,7 +1287,7 @@ function beginManualResize(direction) {
 }
 
 function updateManualResize() {
-  if (!manualResize || !win || win.isDestroyed()) return;
+  if (!manualResize || !win || win.isDestroyed() || isWindowLocked()) return;
   if (Date.now() - manualResize.startedAt > 60000) {
     manualResize = null;
     return;
@@ -1307,6 +1367,24 @@ function setPinned(value) {
   return true;
 }
 
+function setLocked(value) {
+  if (!config) return false;
+  const next = Boolean(value);
+  const changed = Boolean(config.locked) !== next;
+  config.locked = next;
+  persistConfig();
+  manualResize = null;
+  applyWindowLockState();
+  rebuildTrayMenu();
+  emitState();
+  if (changed) {
+    notifyRendererToast(next
+      ? `已锁定小部件位置，按 ${lockShortcutLabel} 解锁`
+      : '已解锁小部件位置，可拖动或缩放');
+  }
+  return true;
+}
+
 function setLaunchAtStartup(value) {
   if (!config) return false;
   config.launchAtStartup = Boolean(value);
@@ -1375,6 +1453,10 @@ function registerIpc() {
     const ok = setPinned(Boolean(value));
     return { ok, state: publicState() };
   });
+  ipcMain.handle('window:setLocked', (_event, value) => {
+    const ok = setLocked(Boolean(value));
+    return { ok, state: publicState() };
+  });
   ipcMain.handle('window:setLaunchAtStartup', (_event, value) => {
     const ok = setLaunchAtStartup(Boolean(value));
     return { ok, state: publicState() };
@@ -1438,6 +1520,7 @@ async function startApp() {
   screen.on('display-removed', () => { setTimeout(reanchorCurrentDock, 120); });
   createTray();
   createWindow();
+  registerLockShortcut();
   rebuildTrayMenu();
   if (isConfigured()) {
     // One full network snapshot per launch. Month switching uses calendar:view
@@ -1462,6 +1545,7 @@ if (!gotLock) {
   app.on('window-all-closed', (e) => { if (e && e.preventDefault) e.preventDefault(); });
   app.on('before-quit', () => {
     isQuitting = true;
+    try { globalShortcut.unregisterAll(); } catch { /* ignore */ }
     stopNativeTray();
     if (autoTimer) clearInterval(autoTimer);
     if (boundsTimer) clearTimeout(boundsTimer);

@@ -3,7 +3,7 @@
 // Durable, coalescing write-behind queue for task and event resources.
 //
 // A click first changes runtime.resources/items and is flushed to both the
-// task outbox and the normal calendar cache. Network work happens afterwards.
+// outbox and the normal calendar cache. Network work happens afterwards.
 // Existing resources use If-Match on the last server ETag; new resources use a
 // pre-generated UUID with If-None-Match: *. A 412 after a lost response is
 // resolved by GET + semantic comparison, so a retry never creates a duplicate.
@@ -62,6 +62,20 @@ function taskRawEquivalent(rawA, rawB) {
 function friendlyMessage(err) {
   if (err && err.message) return String(err.message);
   return String(err || '网络同步失败');
+}
+
+function rawHasUid(raw, uid) {
+  if (!raw || !uid) return false;
+  const escaped = String(uid).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^UID:${escaped}(?:\\s|$)`, 'mi').test(raw);
+}
+
+function entryKind(entry) {
+  return entry && entry.component === 'VEVENT' ? 'event' : 'task';
+}
+
+function entryComponent(entry) {
+  return entry && entry.component === 'VEVENT' ? 'VEVENT' : 'VTODO';
 }
 
 function createTaskOutbox(options = {}) {
@@ -155,16 +169,16 @@ function createTaskOutbox(options = {}) {
   }
 
   function findResource(entry) {
-    const component = entry.component === 'VEVENT' ? 'VEVENT' : 'VTODO';
+    const component = entryComponent(entry);
     return runtime.resources.find((r) => r && r.url === entry.url)
-      || runtime.resources.find((r) => r && r.calendarId === entry.calendarId && r.component === component && r.raw && r.raw.includes(`UID:${entry.uid}`));
+      || runtime.resources.find((r) => r && String(r.calendarId) === String(entry.calendarId) && r.component === component && rawHasUid(r.raw, entry.uid));
   }
 
   async function refreshItems(entry) {
-    const kind = entry.component === 'VEVENT' ? 'event' : 'task';
+    const kind = entryKind(entry);
     const resource = findResource(entry);
     if (!resource) {
-      runtime.items = runtime.items.filter((it) => !(it.kind === kind && it.calendarId === entry.calendarId && it.uid === entry.uid));
+      runtime.items = runtime.items.filter((it) => !(it.kind === kind && String(it.calendarId) === String(entry.calendarId) && it.uid === entry.uid));
       return;
     }
     const calendar = (runtime.calendars || []).find((c) => String(c.id) === String(entry.calendarId));
@@ -179,7 +193,7 @@ function createTaskOutbox(options = {}) {
         ? runtime.range : fallbackRange;
       try { fresh = await expandResources([resource], [calendar], range); } catch { fresh = []; }
     }
-    runtime.items = (runtime.items || []).filter((it) => !(it.kind === kind && it.calendarId === entry.calendarId && it.uid === entry.uid));
+    runtime.items = (runtime.items || []).filter((it) => !(it.kind === kind && String(it.calendarId) === String(entry.calendarId) && it.uid === entry.uid));
     runtime.items.push(...fresh.filter((it) => it.kind === kind));
   }
 
@@ -207,13 +221,14 @@ function createTaskOutbox(options = {}) {
   // disappear locally, including when a pending delete is replayed over a
   // fresh full snapshot after an offline restart.
   function removeLocal(entry) {
+    const component = entryComponent(entry);
+    const kind = entryKind(entry);
     runtime.resources = (runtime.resources || []).filter((r) => r && !(
       r.url === entry.url
-      || (r.component === 'VTODO' && String(r.calendarId) === String(entry.calendarId)
-        && r.raw && r.raw.includes(`UID:${entry.uid}`))
+      || (r.component === component && String(r.calendarId) === String(entry.calendarId) && rawHasUid(r.raw, entry.uid))
     ));
     runtime.items = (runtime.items || []).filter((it) => !(
-      it.kind === 'task' && String(it.calendarId) === String(entry.calendarId) && it.uid === entry.uid
+      it.kind === kind && String(it.calendarId) === String(entry.calendarId) && it.uid === entry.uid
     ));
   }
 
@@ -234,9 +249,8 @@ function createTaskOutbox(options = {}) {
     schedule(delay);
   }
 
-  // Apply an optimistic resource mutation (VTODO by default, or VEVENT for a
-  // local-first reschedule) and persist BOTH the queue and cache before
-  // returning to the renderer.
+  // Apply an optimistic resource mutation (VTODO or VEVENT) and persist BOTH
+  // the queue and cache before returning to the renderer.
   async function enqueue(change) {
     if (!change || !change.url || !change.raw || !change.uid || !change.calendarId) throw new Error('事项待同步记录无效');
     const component = change.component === 'VEVENT' ? 'VEVENT' : 'VTODO';
@@ -311,17 +325,18 @@ function createTaskOutbox(options = {}) {
     return { queued: true };
   }
 
-  // Local-first task deletion. It reuses the task's existing URL and queue
-  // entry, so a PUT already in flight can settle before the unconditional
-  // DELETE runs; the entry is not removed until the server confirms (or
-  // reports 404) and the updated local cache has been persisted.
+  // Local-first deletion. It reuses the item's existing URL and queue entry,
+  // so a PUT already in flight can settle before the DELETE runs; the entry is
+  // not removed until the server confirms (or reports 404) and the updated
+  // local cache has been persisted.
   async function enqueueDelete(change) {
-    if (!change || !change.url || !change.uid || !change.calendarId) throw new Error('任务删除记录无效');
+    if (!change || !change.url || !change.uid || !change.calendarId) throw new Error('事项删除记录无效');
+    const component = change.component === 'VEVENT' ? 'VEVENT' : 'VTODO';
     const currentResource = runtime.resources.find((r) => r && r.url === change.url)
-      || runtime.resources.find((r) => r && r.component === 'VTODO'
-        && String(r.calendarId) === String(change.calendarId) && r.raw && r.raw.includes(`UID:${change.uid}`));
+      || runtime.resources.find((r) => r && r.component === component
+        && String(r.calendarId) === String(change.calendarId) && rawHasUid(r.raw, change.uid));
     let entry = entries.find((e) => e.url === change.url)
-      || entries.find((e) => String(e.calendarId) === String(change.calendarId) && e.uid === String(change.uid));
+      || entries.find((e) => String(e.calendarId) === String(change.calendarId) && e.uid === String(change.uid) && entryComponent(e) === component);
     if (!entry) {
       entry = {
         id: crypto.randomUUID(),
@@ -330,6 +345,7 @@ function createTaskOutbox(options = {}) {
         href: change.href || (currentResource && currentResource.href) || new URL(change.url).pathname,
         calendarId: String(change.calendarId),
         uid: String(change.uid),
+        component,
         kind: 'delete',
         isCreate: false,
         baseRaw: currentResource && currentResource.raw ? currentResource.raw : '',
@@ -344,6 +360,7 @@ function createTaskOutbox(options = {}) {
       };
       entries.push(entry);
     } else {
+      if (!entry.component) entry.component = component;
       entry.kind = 'delete';
       entry.raw = '';
       entry.isCreate = false;
@@ -561,7 +578,7 @@ function createTaskOutbox(options = {}) {
   }
 
   // Reapply pending desired bodies on top of a full manual/server snapshot.
-  // This keeps optimistic tasks visible and unsynced; it never changes the
+  // This keeps optimistic items visible and unsynced; it never changes the
   // queue itself.
   async function reapplyOptimistic() {
     for (const entry of entries) {

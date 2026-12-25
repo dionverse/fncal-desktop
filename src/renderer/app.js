@@ -40,6 +40,8 @@
     titlebar: document.getElementById('titlebar'),
     newBtn: document.getElementById('new-btn'),
     pinBtn: document.getElementById('pin-btn'),
+    lockBtn: document.getElementById('lock-btn'),
+    lockShortcut: document.getElementById('lock-shortcut'),
     refreshBtn: document.getElementById('refresh-btn'),
     hideBtn: document.getElementById('hide-btn'),
     monthTitle: document.getElementById('month-title'),
@@ -573,6 +575,19 @@
     els.pinBtn.classList.toggle('is-active', pinned);
     els.pinBtn.setAttribute('aria-pressed', String(pinned));
     els.pinBtn.title = !configured ? '连接 FnCal 后可置顶' : pinned ? '取消窗口置顶' : '窗口置顶';
+    const locked = Boolean(app.state.locked);
+    const lockShortcut = app.state.lockShortcut || 'Ctrl+Alt+L';
+    document.documentElement.dataset.locked = locked ? 'true' : 'false';
+    if (els.lockBtn) {
+      els.lockBtn.classList.toggle('is-active', locked);
+      els.lockBtn.setAttribute('aria-checked', String(locked));
+      els.lockBtn.title = locked ? `解锁位置（${lockShortcut}）` : `锁定小部件位置，锁定后不能拖动或缩放（${lockShortcut}）`;
+    }
+    if (els.lockShortcut) els.lockShortcut.textContent = lockShortcut;
+    if (els.moreBtn) {
+      els.moreBtn.classList.toggle('is-locked', locked);
+      els.moreBtn.title = locked ? `更多操作 · 位置已锁定（${lockShortcut} 解锁）` : '更多操作';
+    }
 
     const syncing = app.state.sync && app.state.sync.status === 'syncing';
     els.refreshBtn.disabled = syncing;
@@ -1135,14 +1150,19 @@
 
   function closeContext() { els.contextRoot.replaceChildren(); }
 
+  function setMoreMenuOpen(open) {
+    if (!els.moreMenu) return;
+    const next = Boolean(open);
+    els.moreMenu.hidden = !next;
+    if (els.moreBtn) els.moreBtn.setAttribute('aria-expanded', String(next));
+    document.documentElement.dataset.moreOpen = next ? 'true' : 'false';
+  }
+
   function closeMoreMenu(restoreFocus = false) {
     if (!els.moreMenu || els.moreMenu.hidden) return;
-    els.moreMenu.hidden = true;
-    if (els.moreBtn) {
-      els.moreBtn.setAttribute('aria-expanded', 'false');
-      if (restoreFocus) {
-        try { els.moreBtn.focus({ preventScroll: true }); } catch { /* ignore */ }
-      }
+    setMoreMenuOpen(false);
+    if (els.moreBtn && restoreFocus) {
+      try { els.moreBtn.focus({ preventScroll: true }); } catch { /* ignore */ }
     }
   }
 
@@ -1852,7 +1872,7 @@
     const titleLabel = item ? `编辑${itemKindLabel(item)}` : '新建事项';
     let subLabel = item
       ? (item.recurringInstance ? '此修改只作用于当前这次重复事项，其它日期保持不变。' : (item.kind === 'task' ? '修改先保存在本地并立即生效，后台写入 FnCal；上传失败会自动重试。' : '修改后立即写回 FnCal，可在网页端和其它设备看到。'))
-      : '任务新建后先保存在本地并立即显示，后台写入 FnCal；上传失败会自动重试。日程创建后写入 FnCal。';
+      : '新建后先保存在本地并立即显示，后台写入 FnCal；上传失败会自动重试。';
     if (item && editingCal && editingAccess && editingAccess.shared) {
       const owner = calendarOwnerName(editingCal) || '未知发起人';
       subLabel = editingAccess.canEdit
@@ -2668,7 +2688,7 @@
       <div class="modal-head">
         <div>
           <h2 id="delete-modal-title" class="modal-title">删除${kindLabel}</h2>
-          <p class="modal-sub">${item.kind === 'task' ? '将立即从本机删除，并在后台同步到 FnCal。' : '此操作会写回 FnCal CalDAV。'}</p>
+          <p class="modal-sub">将立即从本机删除，并在后台同步到 FnCal。</p>
         </div>
         <button type="button" class="icon-close" data-close-delete aria-label="关闭删除确认" title="关闭">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>
@@ -3334,12 +3354,9 @@
       if (date) selectDate(date);
       return;
     }
-    const dateBtn = event.target.closest('.date-btn');
-    if (dateBtn) {
-      const cell = dateBtn.closest('.day');
-      const date = cell ? parseDateKey(cell.dataset.date) : null;
-      if (date) selectDate(date);
-    }
+    const cell = event.target.closest('.day');
+    const date = cell ? parseDateKey(cell.dataset.date) : null;
+    if (date) selectDate(date);
   }
 
   /* ------------------------------------------------------------------ */
@@ -3567,6 +3584,17 @@
         if (res && !res.ok) showToast('无法更改置顶状态');
       } catch (err) { showToast('无法更改置顶状态'); }
     });
+    if (els.lockBtn) {
+      els.lockBtn.addEventListener('click', async () => {
+        if (!api || typeof api.setLocked !== 'function') return;
+        const nextValue = !(app.state && app.state.locked);
+        try {
+          const res = await api.setLocked(nextValue);
+          if (res && res.state) applyState(res.state);
+          if (res && !res.ok) showToast('无法更改锁定状态');
+        } catch (err) { showToast('无法更改锁定状态'); }
+      });
+    }
     els.refreshBtn.addEventListener('click', () => {
       if (!app.state || !app.state.configured) { openSettingsModal(); return; }
       syncCurrentView('manual');
@@ -3584,13 +3612,21 @@
     });
     els.welcomeConnect.addEventListener('click', openSettingsModal);
     if (els.moreBtn && els.moreMenu) {
-      els.moreBtn.addEventListener('click', (event) => {
-        event.stopPropagation();
+      const toggleMoreMenu = () => {
         const opening = els.moreMenu.hidden;
         if (opening) { closeContext(); closePopover(false); }
-        els.moreMenu.hidden = !opening;
-        els.moreBtn.setAttribute('aria-expanded', String(opening));
+        setMoreMenuOpen(opening);
+      };
+      els.moreBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        toggleMoreMenu();
       });
+      els.moreBtn.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleMoreMenu();
+      });
+      els.moreMenu.addEventListener('contextmenu', (event) => event.preventDefault());
       els.moreMenu.addEventListener('click', (event) => {
         if (event.target.closest('.more-item')) closeMoreMenu(false);
       });
@@ -3647,6 +3683,11 @@
       if (event.target.closest('.popover') || event.target.closest('.context-menu') || event.target.closest('.modal')) return;
       closeTransient();
     }, true);
+    document.addEventListener('contextmenu', (event) => {
+      if (event.target.closest && event.target.closest('.more-wrap')) return;
+      closeMoreMenu(false);
+    }, true);
+    window.addEventListener('blur', () => { closeMoreMenu(false); });
 
     window.addEventListener('keydown', (event) => {
       if (event.defaultPrevented) return;
